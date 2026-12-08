@@ -302,7 +302,10 @@ if sync_playwright:
                             if "まだ送れていない" in pg.inner_text("main"): bad("営業記録：送ったのに「未送信」のまま")
                             # 記録を直す（送った記録を直すと、元の記録IDを edit に入れて送り直す。一覧は1件のまま）
                             n0 = len(sent)
-                            ed = pg.locator("main .log .e button.linkbtn", has_text="直す")
+                            # 一覧は1件1行に畳んである（押すと中身と「直す・取り消す」が開く）ので、まず行を開く
+                            _row = pg.locator("main .log .e button.rsum", has_text="チェック用の店")
+                            if _row.count(): _row.first.click(); pg.wait_for_timeout(300)
+                            ed = pg.locator("main .log .e .rbody button", has_text="直す")
                             if not ed.count(): bad("営業記録：送った記録に「直す」がない")
                             else:
                                 ed.first.click(); pg.wait_for_timeout(400)
@@ -315,6 +318,9 @@ if sync_playwright:
                                             try: got.append(json.loads(v))
                                             except Exception: pass
                                 e0 = got[-1] if got else None
+                                # 直したあとも1件1行に畳まれるので、開いてから中身（直したメモ）を見る
+                                _row = pg.locator("main .log .e button.rsum", has_text="チェック用の店")
+                                if _row.count() == 1: _row.first.click(); pg.wait_for_timeout(300)
                                 log_txt = pg.inner_text("main .log")
                                 if not e0: bad("営業記録：直した内容が送られない")
                                 elif not (e0.get("edit") == r0.get("id") and e0.get("memo") == "直したメモ" and e0.get("name") == "チェック 太郎" and e0.get("pin") == "0000" and e0.get("shop") == "チェック用の店" and e0.get("id") != r0.get("id")):
@@ -337,8 +343,12 @@ if sync_playwright:
                                 if not c0: bad("営業記録：電話を記録しても送られない")
                                 elif not (c0.get("kind") == "call" and c0.get("callDir") == "out" and c0.get("callResult") == "アポが取れた" and c0.get("person") == "店長 チェック様" and c0.get("nextDate") == "2030-01-15" and c0.get("shop") == "電話チェック店" and c0.get("pin") == "0000"):
                                     bad("営業記録：電話の記録の中身が正しくない（%s）" % json.dumps(c0, ensure_ascii=False)[:140])
-                                elif "アポが取れた" not in pg.inner_text("main .log"): bad("営業記録：電話の記録が「最近の記録」に出ない")
-                                else: ok("営業記録：営業電話を記録して送信")
+                                else:
+                                    # 畳んだ1行を開いて、電話の結果が中身に出ているか
+                                    _row = pg.locator("main .log .e button.rsum", has_text="電話チェック店")
+                                    if _row.count(): _row.first.click(); pg.wait_for_timeout(300)
+                                    if not _row.count() or "アポが取れた" not in pg.inner_text("main .log"): bad("営業記録：電話の記録が「最近の記録」に出ない")
+                                    else: ok("営業記録：営業電話を記録して送信")
                         # 社長からの引き継ぎ（リンクを開く → 自分の記録として送る。宛先が違う時は送れない）
                         if pg.evaluate("()=>typeof mvSeal==='function' && typeof STANDALONE!=='undefined' && STANDALONE"):
                             items = [{"from": "chk-r1", "kind": "diag", "shop": "引継ぎ店", "memo": "引継ぎメモ", "at": "2026-10-01T01:00:00.000Z", "date": "2026-10-01"},
