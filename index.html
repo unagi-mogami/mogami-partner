@@ -1425,6 +1425,7 @@ async function saveDiagnosis(R){
 /* ============ 顧客カルテ ============ */
 function blankCustomer(){ return {name:"", contactPerson:"", phone:"", email:"", address:"", cook:"", preference:"", size:"", priceBand:"", nextAction:"", nextDue:""}; }
 function customersView(){
+  if (S.isOwner && !STANDALONE){ const X = resState(); if (!X.loaded && !X.loading) setTimeout(resLoad, 0); }
   if (S.custNew || S.custId) return customerDetail();
   const q = S.custQuery.trim();
   const list = S.customers.filter(c => !q || [c.name,c.contactPerson,c.phone].join(" ").includes(q));
@@ -1432,12 +1433,14 @@ function customersView(){
   wrap.append(h("div",{class:"pagehead"}, h("h1",null,"顧客カルテ"), h("p",null,"取引先ごとの好み・診断結果・対応履歴を全員で共有します。"),
     h("div",{class:"act"}, can("custEdit") ? h("button",{class:"btn primary", onclick:()=>{S.custNew=true; S.custId=null; S.custDraft=blankCustomer(); render();}},"＋ 新規登録") : null)));
   if (can("custEdit")) wrap.append(importPanel());
-  wrap.append(h("input",{class:"i", id:"cust-q", type:"search", placeholder:"店舗名・担当者・電話番号で検索", value:S.custQuery, oninput:e=>{S.custQuery=e.target.value; const g=document.getElementById("cust-grid"); if (g) g.replaceWith(custGrid());}}));
+  wrap.append(h("input",{class:"i", id:"cust-q", type:"search", placeholder:"店名・担当者・電話・社員名で検索", value:S.custQuery, oninput:e=>{S.custQuery=e.target.value; const g=document.getElementById("cust-grid"); if (g) g.replaceWith(custGrid());}}));
   wrap.append(custGrid());
   return wrap;
   function custGrid(){
-    const q2 = S.custQuery.trim();
-    const l = S.customers.filter(c => matchQ(q2, c.name, c.contactPerson, c.phone));
+    const q2 = S.custQuery.trim(), idx = (S.isOwner && !STANDALONE) ? karteIndex() : null;
+    const last = c => idx && idx[c.id] ? String(idx[c.id][0].at||"") : "";
+    const l = S.customers.filter(c => matchQ(q2, c.name, c.contactPerson, c.phone, c.aliases||[], idx && idx[c.id] ? idx[c.id].map(r=>r.name) : []) || (shopKey(q2).length>=2 && karteHas(c, q2)))
+      .sort((a,b)=>last(b).localeCompare(last(a)) || String(a.name).localeCompare(String(b.name),"ja"));   // 最近、営業記録があったお店から
     if (!S.customers.length) return h("div",{class:"panel",id:"cust-grid"}, h("h3",null,"まだ顧客が登録されていません"), h("p",{class:"muted"},"「新規登録」から店舗名と調理方法を入れるところから始めてください。"));
     if (!l.length) return h("p",{class:"muted",id:"cust-grid"},"該当する顧客がいません。");
     return h("div",{class:"cards",id:"cust-grid"}, l.map(c=>{
@@ -1448,7 +1451,9 @@ function customersView(){
         h("div",{class:"sub"}, [c.contactPerson, c.phone].filter(Boolean).join("　")||"担当者未登録"),
         h("div",{class:"kv"}, c.cook ? h("span",{class:"pill line"},COOK[c.cook]) : null, c.size ? h("span",{class:"pill line"},c.size) : null,
           openClaims ? h("span",{class:"pill bad"},"クレーム対応中 "+openClaims) : null,
-          (c.diagnoses||[]).length ? h("span",{class:"pill ok"},"診断 "+c.diagnoses.length+"件") : null),
+          (c.diagnoses||[]).length ? h("span",{class:"pill ok"},"診断 "+c.diagnoses.length+"件") : null,
+          idx && idx[c.id] ? h("span",{class:"pill ok"},"営業記録 "+idx[c.id].length+"件") : null),
+        idx && idx[c.id] ? (r => h("div",{class:"small muted"}, "最終 "+fmtDate(r.date||r.at)+"（"+(REC_LABEL[r.kind]||r.kind)+"・"+(r.name||"")+"）"))(idx[c.id][0]) : null,
         c.nextAction ? h("div",{class:"small"}, h("span",{class:"pill "+(due?"warn":"line")}, due?"期限到来":"次回"), " ", c.nextAction, c.nextDue ? "（"+fmtDate(c.nextDue)+"）" : "") : null);
     }));
   }
@@ -1463,7 +1468,10 @@ function customerDetail(){
   wrap.append(h("div",{class:"pagehead"},
     h("button",{class:"btn ghost sm", onclick:()=>{S.custId=null; S.custNew=false; S.custDraft=null; S.confirm=null; render();}},"← 一覧へ"),
     h("h1",{style:"flex-basis:100%"}, isNew ? "新規顧客の登録" : (c.name||"（店舗名なし）")),
-    !isNew && c.sample ? h("p",null,h("span",{class:"pill demo"},"サンプル顧客（架空）")) : null));
+    !isNew && c.sample ? h("p",null,h("span",{class:"pill demo"},"サンプル顧客（架空）")) : null,
+    /* 営業記録が何件たまっているか。押すと下の営業記録へ */
+    !isNew && S.isOwner && !STANDALONE ? (rs => h("button",{type:"button", class:"btn sm", style:"flex-basis:100%;justify-content:flex-start", onclick:()=>{ const el = document.getElementById("karte-recs"); if (el) el.scrollIntoView({behavior:"smooth", block:"start"}); }},
+      resState().loaded ? "📒 営業記録 "+rs.length+"件"+(rs[0] ? "（最終 "+fmtDate(rs[0].date||rs[0].at)+"・"+(REC_LABEL[rs[0].kind]||rs[0].kind)+"）" : "")+" を見る ↓" : "📒 営業記録を読み込み中…"))((karteIndex()||{})[c.id] || []) : null));
   wrap.append(h("div",{class:"panel stack"},
     h("div",{class:"grid2"},
       field("店舗名", inp("name","例：うなぎ処 ○○")), field("担当者", inp("contactPerson","例：店主 ○○様")),
@@ -1481,6 +1489,7 @@ function customerDetail(){
   if (isNew) return wrap;
 
   // 診断結果
+  if (!isNew) wrap.append(karteRecSection(c));
   wrap.append(h("section",{class:"sec"}, h("h2",null,"診断結果", h("span",{class:"c"},(c.diagnoses||[]).length+"件")),
     h("div",{class:"log"}, (c.diagnoses||[]).length ? c.diagnoses.map(x=>h("div",{class:"e"},
       h("div",{class:"m"}, h("span",null,fmtDate(x.date)), h("span",null,staffName(x.by)), (a=>h("span",null,[COOK[a.cook], a.tare!=null && a.tare!=="" ? "タレ："+tareText(a.tare) : null, "味："+lbl(FAT,a.fat), isNum(a.oil) ? "脂："+lbl(OIL,a.oil) : null, "皮："+lbl(SKIN,a.skin), "身："+lbl(FLESH,a.flesh), a.size==="any"?"おまかせ":a.size, "重視："+prioText(a)].filter(x=>x!=null).join("／")))(normScale(x.answers))),
@@ -1491,7 +1500,6 @@ function customerDetail(){
   wrap.append(logSection(c, "trades", "過去の取引商品", [["productName","商品名","text"],["qty","数量(kg)","number"],["price","単価(円/kg・税抜)","number"]], e=>[e.productName, isNum(e.qty)? num(e.qty)+"kg":"", isNum(e.price)? yen(e.price)+"/kg":""].filter(Boolean).join("　"), "custEdit"));
   wrap.append(logSection(c, "tastings", "試食評価", [["productName","商品名","text"],["rating","評価(1〜5)","number"],["text","コメント","text"]], e=>h("span",null, e.productName, " ", isNum(e.rating)? h("b",null,"★"+e.rating) : "", " ", e.text||""), "logAdd"));
   wrap.append(logSection(c, "claims", "クレーム履歴", [["text","内容","text"],["action","対応","text"]], e=>h("span",null, e.status==="完了" ? h("span",{class:"pill ok"},"完了") : h("span",{class:"pill bad"},"対応中"), " ", e.text, e.action ? "　→ "+e.action : ""), "logAdd", true));
-  wrap.append(karteRecSection(c));
   wrap.append(logSection(c, "contacts", "営業・電話対応履歴", [["kind","種別","select:訪問,電話,メール,配送時,その他"],["text","内容","text"]], e=>h("span",null, h("span",{class:"pill line"},e.kind||"対応"), " ", e.text), "logAdd"));
   if ((c.juChecks||[]).length) wrap.append(h("section",{class:"sec"}, h("h2",null,"鰻重の原価率チェック", h("span",{class:"c"},c.juChecks.length+"件")),
     h("div",{class:"log"}, c.juChecks.map(x=>h("div",{class:"e"},
@@ -2866,6 +2874,15 @@ function recExtras(r, code){
 }
 /* ============ みんなの記録（独立版の社員どうしで見る） ============ */
 /* 受付係（Apps Script）が社長のスプレッドシートを読み、暗証番号などを外して返す。社員コードが合う時だけ */
+/* 同じ社員：名前のスペースのあり・なし（全角・半角）は同じ人として扱う。承認済みの名前があればその書き方に、なければ一番新しい記録の書き方にそろえる */
+const nameKey = n => String(n||"").replace(/[\s\u3000]+/g,"");
+function recCanonNames(recs, preferred){
+  const canon = {};
+  for (const n of preferred||[]){ const k = nameKey(n); if (k && !canon[k]) canon[k] = n; }
+  for (const r of [...recs].sort((a,b)=>String(b.at||"").localeCompare(String(a.at||"")))) if (r && r.name){ const k = nameKey(r.name); if (k && !canon[k]) canon[k] = r.name; }
+  for (const r of recs) if (r && r.name){ const c = canon[nameKey(r.name)]; if (c && c!==r.name){ r.nameRaw = r.name; r.name = c; } }
+  return recs;
+}
 function recAllState(){ return S.recAll || (S.recAll = {loaded:false, busy:false, err:"", list:[], who:"", lim:15}); }
 async function recAllLoad(code, silent){
   const A = recAllState(); if (A.busy) return; A.busy = true; if (!silent){ A.err = ""; render(); }
@@ -2873,7 +2890,7 @@ async function recAllLoad(code, silent){
     const r = await fetch(REC_PHOTO_URL, {method:"POST", body:JSON.stringify({action:"list", code}), headers:{"Content-Type":"text/plain;charset=utf-8"}});
     const j = await r.json();
     if (!j || !j.ok) throw Object.assign(new Error("ng"), {code: j && j.err});
-    const all = Array.isArray(j.recs) ? j.recs : [];
+    const all = recCanonNames(Array.isArray(j.recs) ? j.recs.filter(Boolean) : []);
     const cancelled = new Set(all.filter(x=>x.kind==="cancel").map(x=>x.name+"|"+x.ref));
     A.list = recLatest(all.filter(x=>x && x.id && x.kind!=="cancel" && !cancelled.has(x.name+"|"+recRoot(x)))).sort((a,b)=>String(b.at||"").localeCompare(String(a.at||"")));
     A.loaded = true;
@@ -2912,13 +2929,39 @@ function recAllView(R, me){
             x.name===me.name && R.startEdit ? h("div",null, h("button",{class:"btn sm", onclick:()=>R.startEdit(x)},"この記録を直す・写真を足す")) : null)
         })));
 }
+/* 店名の候補：入力に近いお店を入力欄の下に出す（押すとその名前が入る）。前に記録した店・みんなの記録・顧客カルテ（社長版）から。
+   同じ店とみなせる書き方の違いは1つにまとめ、一番多い書き方で出す */
+function shopCandidates(){
+  const names = [...recMyLog().map(x=>x.shop), ...recAllState().list.map(x=>x.shop)];
+  if (S.isOwner && !STANDALONE){ names.push(...(S.customers||[]).map(c=>c.name), ...(S.customers||[]).map(c=>c.name)); if (resState().loaded) names.push(...resValid().map(r=>r.shop)); }
+  const m = new Map();
+  for (const raw of names){ const n = String(raw||"").trim().replace(/\s+/g," "), k = shopKey(n); if (k.length < 2) continue;
+    const e = m.get(k) || {by:{}, c:0}; e.by[n] = (e.by[n]||0) + 1; e.c++; m.set(k, e); }
+  return [...m.entries()].map(([k,e])=>({k, c:e.c, name:Object.entries(e.by).sort((a,b)=>b[1]-a[1])[0][0]}));
+}
+function shopSuggest(R, me){
+  const box = h("div",{id:"rec-shopsug"});
+  const q = shopKey(R.shop); if (!q) return box;
+  const all = shopCandidates();
+  if (all.some(x=>x.k===q)) return box;   // 候補と同じ名前が入っていれば出さない
+  const hits = all.filter(x=>x.k.includes(q) || (q.length>=3 && sameShop(x.name, R.shop)))
+    .sort((a,b)=>(b.k.startsWith(q)?1:0)-(a.k.startsWith(q)?1:0) || b.c-a.c).slice(0,6);
+  if (!hits.length) return box;
+  box.append(h("div",{class:"chip-row",style:"margin:0"}, h("span",{class:"small muted",style:"align-self:center"},"候補："),
+    hits.map(x=>h("button",{type:"button", onclick:()=>{ R.shop = x.name; const el = document.getElementById("rec-shop"); if (el) el.value = x.name; shopRefresh(R, me); }}, x.name))));
+  return box;
+}
+function shopRefresh(R, me){
+  const a = document.getElementById("rec-shopsug"); if (a) a.replaceWith(shopSuggest(R, me));
+  const b = document.getElementById("rec-shophint"); if (b) b.replaceWith(shopHint(R, me));
+}
 /* 記録する前に：同じお店の、ほかの社員も含めた過去の記録を見せる（独立版。みんなの記録を使う） */
 function shopHint(R, me){
   const box = h("div",{id:"rec-shophint"});
   if (!STANDALONE || !REC_PHOTO_URL || !me.code) return box;
   const A = recAllState(), name = String(R.shop||"").trim();
   if (shopKey(name).length < 2) return box;
-  if (!A.loaded && !A.busy && !A.autoTried){ A.autoTried = true; recAllLoad(me.code, true).then(()=>{ const el = document.getElementById("rec-shophint"); if (el) el.replaceWith(shopHint(R, me)); }); }
+  if (!A.loaded && !A.busy && !A.autoTried){ A.autoTried = true; recAllLoad(me.code, true).then(()=>shopRefresh(R, me)); }
   const ms = A.list.filter(x=>sameShop(x.shop, name));
   if (!ms.length) return box;
   const staff = [...new Set(ms.map(x=>x.name).filter(Boolean))];
@@ -3093,7 +3136,6 @@ function recordView(){
   const R = recState(), log = recMyLog(), ym = ymKey(nowIso());
   const month = log.filter(x=>ymKey(x.at)===ym);
   const unsent = lsGet(REC_Q_KEY, []).length;
-  const shops = [...new Set([...log.map(x=>x.shop), ...recAllState().list.map(x=>x.shop)].filter(Boolean))].slice(0,60);
   const prodNames = (S.products||[]).map(p=>p.name);
   const send = async () => {
     if (R.busy) return;
@@ -3166,10 +3208,10 @@ function recordView(){
       h("h2",{style:"font-size:18px"}, R.editing ? "記録を直す" : "記録する"),
       R.editing ? h("div",{class:"banner info"}, h("div",{style:"flex:1"}, fmtDate(R.editing.date||R.editing.at)+" の「"+(REC_LABEL[R.editing.kind]||R.editing.kind)+"」（"+(R.editing.shop||"")+"）を直しています。直したい所を変えて「直した内容で保存」を押してください。写真も足せます。"),
         h("button",{type:"button", class:"btn sm", onclick:stopEdit},"やめる")) : null,
-      field("お店の名前", h("input",{class:"i shopname", id:"rec-shop", list:"rec-shops", placeholder:"例：うなぎ処 ○○", value:R.shop,
-        oninput:e=>{ R.shop = e.target.value; clearTimeout(R.hintT); R.hintT = setTimeout(()=>{ const el = document.getElementById("rec-shophint"); if (el) el.replaceWith(shopHint(R, me)); }, 300); }}), shops.length ? "前に記録したお店は候補に出ます" : null),
+      field("お店の名前", h("input",{class:"i shopname", id:"rec-shop", autocomplete:"off", placeholder:"例：うなぎ処 ○○", value:R.shop,
+        oninput:e=>{ R.shop = e.target.value; clearTimeout(R.sugT); R.sugT = setTimeout(()=>shopRefresh(R, me), 120); clearTimeout(R.hintT); R.hintT = setTimeout(()=>{ const el = document.getElementById("rec-shophint"); if (el) el.replaceWith(shopHint(R, me)); }, 300); }}), "1〜2文字入れると、近いお店が下に出ます。押すとその名前が入ります"),
+      shopSuggest(R, me),
       shopHint(R, me),
-      h("datalist",{id:"rec-shops"}, shops.map(x=>h("option",{value:x}))),
       h("div",{class:"seg c6", role:"radiogroup","aria-label":"記録する内容"}, REC_KINDS.map(([k,l])=>h("button",{type:"button", role:"radio","aria-checked":String(R.kind===k), onclick:()=>{ R.kind = k; render(); }}, h("b",{style:"font-size:15px"}, k==="sample" ? "サンプル" : l)))),
       R.kind==="quote" && !R.detail ? h("div",{class:"banner info"}, h("div",null,"お客様に渡す見積書を作るなら「見積書」タブへ。見積書を送ると、ここに自動で記録されます。 ", h("button",{class:"btn sm", onclick:()=>{ if (R.shop && !qtGet().shop) qtGet().shop = R.shop; go("quote"); }},"見積書を作る"))) : null,
       R.kind==="call" ? h("div",{class:"stack",style:"gap:12px"},
@@ -3199,12 +3241,20 @@ function recordView(){
       photoOn() ? photoBlock(R, me) : null,
       h("div",null, h("button",{class:"btn primary", disabled:R.busy, onclick:send}, R.busy==="photo" ? "写真を送っています…" : R.busy ? "送っています…" : R.editing ? "直した内容で保存" : "記録する"),
         R.editing ? h("button",{class:"btn ghost", style:"margin-left:8px", onclick:stopEdit},"やめる") : null)),
-    h("section",{class:"sec"}, h("h2",null,"最近の記録", h("span",{class:"c"},"この端末から送った分")),
-      h("div",{class:"log"}, log.length ? log.slice(0,30).map(x=>h("div",{class:"e"},
-        h("div",{class:"m"}, h("span",null,fmtDate(x.date||x.at)), h("span",{class:"pill "+(x.kind==="deal"?"ok":"line")}, REC_LABEL[x.kind]||x.kind), x.unsent ? h("span",{class:"pill warn"},"未送信") : null, x.editedAt ? h("span",{class:"pill line"},"直した") : null,
-          h("button",{class:"linkbtn", onclick:()=>startEdit(x)},"直す"),
-          x.unsent ? null : h("button",{class:"linkbtn", onclick:()=>undo(x)},"取り消す")),
-        h("div",null, h("b",null,x.shop), x.kind==="deal" ? "　"+(x.product||"")+(x.size && x.size!=="any" ? " "+x.size : "")+"　"+num(x.kg,1).replace(/\.0$/,"")+"kg × "+yen(x.price)+"/kg"+(x.newDeal===false?"（既存）":"（新規）") : (x.kind==="call" ? "　"+callSummary(x) : (x.product ? "　"+x.product : "")+(x.qty ? "　"+x.qty : "")+(x.react ? "　反応："+x.react : ""))+(x.photos && x.photos.length ? "　写真"+x.photos.length+"枚" : "")+(x.detail ? "　📎"+(x.detailLabel||"結果") : ""), x.memo ? h("div",{class:"small muted",style:"white-space:pre-wrap"},x.memo) : null))) : h("div",{class:"empty"},"まだ記録はありません。"))),
+    S.isOwner && !STANDALONE ? recStaffAllView() : null,
+    /* 自分の記録：日付ごと・お店ごとにまとめ、1件1行に畳む（押すと中身と「直す・取り消す」が開く） */
+    h("section",{class:"sec"}, h("h2",null,"自分の記録", h("span",{class:"c"},"この端末から送った分")),
+      recBrowser("mine", log, {
+        lim: 10, hideName: true, compact: true, empty: "まだ記録はありません。",
+        badge: x => x.unsent ? h("span",{class:"pill warn"},"未送信") : null,
+        detail: x => h("div",{class:"stack",style:"gap:8px"},
+          x.kind==="deal" ? h("div",{class:"small"}, (x.product||"")+(x.size && x.size!=="any" ? " "+x.size : "")+"　"+num(x.kg,1).replace(/\.0$/,"")+"kg × "+yen(x.price)+"/kg"+(x.newDeal===false?"（既存）":"（新規）")) : null,
+          x.kind==="sample" && x.product ? h("div",{class:"small"}, "サンプル："+x.product) : null,
+          h("div",{class:"small muted"}, fmtDate(x.date||x.at)+(x.editedAt ? "（直した）" : "")+(x.unsent ? "　まだ送れていません" : "")),
+          recExtras(x, me.code),
+          h("div",{class:"row"}, h("button",{class:"btn sm", onclick:()=>startEdit(x)},"直す・写真を足す"),
+            x.unsent ? null : h("button",{class:"btn sm ghost", onclick:()=>undo(x)},"取り消す")))
+      })),
     recAllView(R, me),
     STANDALONE || S.guest ? h("details",{class:"x"}, h("summary",null,"名前・暗証番号を変える"),
       h("div",{class:"panel stack"}, h("p",{class:"small",style:"margin:0"},"登録を消して、もう一度登録します。送った記録は消えません。"),
@@ -3272,9 +3322,10 @@ async function resLoad(){
     X.staffDoc = a.exists ? a.data() : {list:{}}; X.gpDoc = b.exists ? b.data() : {map:{}}; X.exclDoc = c.exists ? c.data() : {ids:{}}; X.dismissDoc = d.exists ? d.data() : {keys:{}};
   } catch(e){ X.staffDoc = X.staffDoc || {list:{}}; X.gpDoc = X.gpDoc || {map:{}}; notes.push("承認済みの社員を読めませんでした。"); }
   const byId = new Map(); for (const r of recs) if (r && r.id && !byId.has(r.id)) byId.set(r.id, r);
-  X.recs = [...byId.values()]; X.err = notes.join(" "); X.loading = false; X.loaded = true;
+  X.recs = recCanonNames([...byId.values()], Object.keys(resStaff())); X.err = notes.join(" "); X.loading = false; X.loaded = true;
   await resFixGp(); scheduleRender();
   resSendDeletes();
+  karteAutoCreate();
 }
 /* 粗利を成約時点の原価で固定する（まだ固定していない成約だけ、いまの原価で計算して保存） */
 async function resFixGp(){
@@ -3286,7 +3337,16 @@ async function resFixGp(){
   }
   if (changed){ try { await S.db.collection("data/users/"+S.uid).doc("rec_gp").set({map}); X.gpDoc = {map}; } catch(e){ X.gpDoc = {map}; } }
 }
-const resStaff = () => resState().staffDoc?.list || {};
+/* 承認済みの社員。スペース違いで2人分登録されていたら1人にまとめる（番号はどちらも本人の番号として数える） */
+const resStaff = () => {
+  const l = resState().staffDoc?.list || {}, out = {}, seen = {};
+  for (const [n, e] of Object.entries(l)){
+    const k = nameKey(n);
+    if (!seen[k]){ seen[k] = n; out[n] = e; continue; }
+    const m = out[seen[k]]; out[seen[k]] = {...m, old:[...new Set([...(m.old||[]).map(String), ...staffPins(e)])].filter(x=>x!==String(m.pin))};
+  }
+  return out;
+};
 /* 承認済みの社員の暗証番号：いまの番号（pin）に加えて、登録し直す前の番号（old）の記録も本人の記録として数える */
 const staffPins = e => e ? [String(e.pin), ...(Array.isArray(e.old) ? e.old.map(String) : [])] : [];
 const staffPinOk = (e, pin) => staffPins(e).includes(String(pin));
@@ -3378,11 +3438,31 @@ function recHay(r){
   return normQ([r.shop, r.name, r.memo, r.product, r.size, r.qty, r.react, r.person, r.callResult, r.detail, r.detailLabel, REC_LABEL[r.kind], r.quote?.no, (r.photos||[]).map(p=>p && p.type).join(" ")].filter(Boolean).join(" "));
 }
 /* お店の名前のゆれ（空白・カタカナ/ひらがな・「様」）を吸収して、同じお店かどうかを決める */
-const shopKey = t => normQ(t).replace(/[\s・･\-ー－]/g,"").replace(/(様|さま)$/,"");
-function sameShop(a, b){ const x = shopKey(a), y = shopKey(b); return !!x && !!y && (x===y || (Math.min(x.length,y.length)>=3 && (x.includes(y) || y.includes(x)))); }
+/* 店名の比べ方：かっこ書き・会社の種類・「うなぎ／鰻」・空白や記号の違いは無視する（残りが2文字未満になる時は「うなぎ／鰻」を残す） */
+const shopKey = t => {
+  const k = normQ(t).replace(/[（(][^）)]*[）)]?/g,"").replace(/株式会社|有限会社|合同会社|\(株\)|\(有\)|㈱|㈲/g,"").replace(/[\s・･\-ー－、,.。]/g,"").replace(/(様|さま)$/,"");
+  const k2 = k.replace(/うなぎ|鰻/g,"");
+  return k2.length >= 2 ? k2 : k;
+};
+/* 同じ店とみなす：比べ方をそろえた名前が同じ／3文字以上で片方がもう片方を含む／4文字以上で並びだけ違う（「新館山田」と「山田新館」） */
+function sameShop(a, b){ const x = shopKey(a), y = shopKey(b); if (!x || !y) return false;
+  if (x===y || (Math.min(x.length,y.length)>=3 && (x.includes(y) || y.includes(x)))) return true;
+  return x.length>=4 && x.length===y.length && [...x].sort().join("")===[...y].sort().join(""); }
+/* 社長の営業記録画面：社員全員の記録（実績と同じ読み込み＝スプレッドシート＋アプリ内、承認済みの社員の分） */
+function recStaffAllView(){
+  const X = resState();
+  if (!X.loaded && !X.loading) setTimeout(resLoad, 0);
+  return h("section",{class:"sec"}, h("h2",null,"社員全員の記録", h("span",{class:"c"}, X.loading ? "読み込み中…" : "承認済みの社員の分")),
+    h("div",{class:"row"}, h("span",{class:"small muted",style:"flex:1"},"記録を押すと、メモ・添付・写真が開きます。"),
+      h("button",{class:"btn sm", disabled:X.loading, onclick:()=>{ X.loaded = false; resLoad(); }}, X.loading ? "読み込み中…" : "最新にする")),
+    X.err ? h("div",{class:"banner warn"}, h("div",null, X.err)) : null,
+    X.loaded ? recBrowser("staffall", resValid(), {lim: 15, compact: true, empty: "まだ記録はありません。", detail: resDetail, shopExtra: g => karteLink(g.name)})
+      : h("div",{class:"log"}, h("div",{class:"empty"}, X.loading ? "読み込み中…" : "まだ読み込んでいません。")));
+}
 function recBrowser(key, recs, opt){
   recs = recs.filter(r=>r.kind!=="join");   // 社員登録の合図は記録の一覧に出さない
-  const B = (S.br = S.br || {})[key] || (S.br[key] = {q:"", kind:"", who:"", photo:false, lim:30, open:{}, view:"date", shopOpen:{}});
+  const L0 = opt.lim || 30;
+  const B = (S.br = S.br || {})[key] || (S.br[key] = {q:"", kind:"", who:"", photo:false, lim:L0, open:{}, view:"date", shopOpen:{}});
   if (!B.shopOpen) B.shopOpen = {};
   const names = [...new Set(recs.map(r=>r.name).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"ja"));
   const box = h("div",{class:"stack",style:"gap:10px"});
@@ -3398,11 +3478,13 @@ function recBrowser(key, recs, opt){
     const open = !!B.open[r.id];
     const sub = r.kind==="deal" ? [(r.product||"")+(r.size && r.size!=="any" ? " "+r.size : ""), isNum(r.kg) ? num(r.kg,1).replace(/\.0$/,"")+"kg" : ""].filter(Boolean).join(" ") : (r.product||"");
     const icons = [(r.photos||[]).length ? "📷"+r.photos.length : "", r.detail || r.quote ? "📎" : "", r.memo ? "📝" : ""].filter(Boolean).join(" ");
-    const head = B.view==="shop" ? [fmtDate(r.date||r.at).slice(5), r.name, sub] : [r.name, sub];
+    const who = opt.hideName ? "" : r.name;
+    const head = B.view==="shop" ? [fmtDate(r.date||r.at).slice(5), who, sub] : [who, sub];
     return h("div",{class:"e rrow"+(open?" open":"")},
       h("button",{type:"button", class:"rsum", "aria-expanded":String(open), onclick:()=>{ if (open) delete B.open[r.id]; else B.open[r.id] = true; paint(); }},
         h("span",{class:"pill "+(r.kind==="deal"?"ok":"line")}, REC_LABEL[r.kind]||r.kind),
         h("span",{class:"rmain"}, B.view==="shop" ? h("b",null, head.filter(Boolean).join("・")) : h("b",null, r.shop||"（店名なし）"), B.view==="shop" ? (r.memo ? h("span",{class:"small muted"}, String(r.memo).replace(/\s+/g," ").slice(0,40)) : null) : h("span",{class:"small muted"}, head.filter(Boolean).join("・"))),
+        opt.badge ? opt.badge(r) : null,
         icons ? h("span",{class:"ricons"}, icons) : null,
         h("span",{class:"chev","aria-hidden":"true"}, open ? "▲" : "▼")),
       open ? h("div",{class:"rbody"}, opt.detail(r)) : null);
@@ -3411,7 +3493,7 @@ function recBrowser(key, recs, opt){
   const paint = () => {
     const rs = filtered(), searching = !!normQ(B.q), filt = B.q || B.kind || B.who || B.photo;
     const top = h("div",{class:"row",style:"gap:6px"}, h("b",null, rs.length+"件"), h("span",{class:"small muted"}, searching ? "（全期間から検索）" : (opt.scopeLabel||"")),
-      filt ? h("button",{type:"button", class:"linkbtn small", style:"margin-left:auto", onclick:()=>{ Object.assign(B,{q:"",kind:"",who:"",photo:false,lim:30}); render(); }},"絞り込みを解除") : null);
+      filt ? h("button",{type:"button", class:"linkbtn small", style:"margin-left:auto", onclick:()=>{ Object.assign(B,{q:"",kind:"",who:"",photo:false,lim:L0}); render(); }},"絞り込みを解除") : null);
     const emptyEl = h("div",{class:"log"}, h("div",{class:"empty"}, filt ? "条件に合う記録はありません。" : (opt.empty||"記録はありません。")));
     let body, more = null;
     if (B.view==="shop"){
@@ -3426,21 +3508,21 @@ function recBrowser(key, recs, opt){
         return h("div",{class:"shopcard"+(open?" open":"")},
           h("button",{type:"button", class:"shophead", "aria-expanded":String(open), onclick:()=>{ if (open) delete B.shopOpen[g.k]; else B.shopOpen[g.k] = true; paint(); }},
             h("span",{class:"rmain"}, h("b",{style:"font-size:16px"}, g.name),
-              h("span",{class:"small muted"}, "最終 "+fmtDate(last.date||last.at)+"（"+(REC_LABEL[last.kind]||last.kind)+"・"+(last.name||"")+"）")),
-            h("span",{class:"shopstat"}, h("b",null, g.rs.length+"件"), h("span",null, staff.length+"人"+(deals ? "・成約"+deals : "")+(phs ? "・📷"+phs : ""))),
+              h("span",{class:"small muted"}, "最終 "+fmtDate(last.date||last.at)+"（"+(REC_LABEL[last.kind]||last.kind)+(opt.hideName ? "" : "・"+(last.name||""))+"）")),
+            h("span",{class:"shopstat"}, h("b",null, g.rs.length+"件"), h("span",null, [opt.hideName ? "" : staff.length+"人", deals ? "成約"+deals : "", phs ? "📷"+phs : ""].filter(Boolean).join("・"))),
             h("span",{class:"chev","aria-hidden":"true"}, open ? "▲" : "▼")),
           open ? h("div",{class:"shopbody"},
-            h("div",{class:"small muted"}, "担当した社員："+staff.join("、")),
+            opt.hideName ? null : h("div",{class:"small muted"}, "担当した社員："+staff.join("、")),
             opt.shopExtra ? opt.shopExtra(g) : null,
             h("div",{class:"log"}, g.rs.map(rowEl))) : null);
       })) : emptyEl;
-      if (shops.length > B.lim) more = h("div",null, h("button",{class:"btn sm", onclick:()=>{ B.lim += 30; paint(); }}, "もっと見る（残り"+(shops.length-B.lim)+"店）"));
+      if (shops.length > B.lim) more = h("div",null, h("button",{class:"btn sm", onclick:()=>{ B.lim += L0; paint(); }}, "もっと見る（残り"+(shops.length-B.lim)+"店）"));
       top.firstChild.textContent = shops.length+"店・"+rs.length+"件";
     } else {
       const shown = rs.slice(0, B.lim), groups = []; let cur = null;
       for (const r of shown){ const d = String(r.date || r.at || "").slice(0,10); if (!cur || cur.d!==d){ cur = {d, rs:[]}; groups.push(cur); } cur.rs.push(r); }
       body = groups.length ? groups.map(g=>h("div",{class:"dgroup"}, h("div",{class:"dhead"}, dayLabel(g.d), h("span",null, g.rs.length+"件")), h("div",{class:"log"}, g.rs.map(rowEl)))) : emptyEl;
-      if (rs.length > B.lim) more = h("div",null, h("button",{class:"btn sm", onclick:()=>{ B.lim += 30; paint(); }}, "もっと見る（残り"+(rs.length-B.lim)+"件）"));
+      if (rs.length > B.lim) more = h("div",null, h("button",{class:"btn sm", onclick:()=>{ B.lim += L0; paint(); }}, "もっと見る（残り"+(rs.length-B.lim)+"件）"));
     }
     list.replaceChildren(...[top, body, more].flat(Infinity).filter(Boolean));
   };
@@ -3448,14 +3530,21 @@ function recBrowser(key, recs, opt){
   const kinds = [["","すべて"], ...REC_KINDS.map(([k,l])=>[k, k==="sample" ? "サンプル" : l])];
   box.append(
     h("div",{class:"rfilter"},
-      h("div",{class:"seg2", role:"tablist"}, [["date","日付順"],["shop","お店ごと"]].map(([v,l])=>h("button",{type:"button", role:"tab", "aria-selected":String(B.view===v), onclick:e=>{ B.view = v; B.lim = 30; e.currentTarget.parentNode.querySelectorAll("button").forEach(b=>b.setAttribute("aria-selected", String(b===e.currentTarget))); paint(); }}, l))),
-      h("input",{class:"i", type:"search", id:"br-q-"+key, enterkeyhint:"search", placeholder:"店名・メモ・商品・社員名で検索", value:B.q,
-        oninput:e=>{ B.q = e.target.value; B.lim = 30; clearTimeout(tm); tm = setTimeout(paint, 200); }}),
+      h("div",{class:"seg2", role:"tablist"}, [["date","日付順"],["shop","お店ごと"]].map(([v,l])=>h("button",{type:"button", role:"tab", "aria-selected":String(B.view===v), onclick:e=>{ B.view = v; B.lim = L0; e.currentTarget.parentNode.querySelectorAll("button").forEach(b=>b.setAttribute("aria-selected", String(b===e.currentTarget))); paint(); }}, l))),
+      h("input",{class:"i", type:"search", id:"br-q-"+key, enterkeyhint:"search", placeholder: opt.hideName ? "店名・メモ・商品で検索" : "店名・メモ・商品・社員名で検索", value:B.q,
+        oninput:e=>{ B.q = e.target.value; B.lim = L0; clearTimeout(tm); tm = setTimeout(paint, 200); }}),
+      ...(opt.compact ? [h("details",{class:"x"}, h("summary",{class:"small"},(opt.hideName ? "種類・写真で絞り込む" : "社員・種類・写真で絞り込む")), h("div",{class:"rfilter"},
       h("div",{class:"row",style:"gap:8px;flex-wrap:nowrap"},
-        names.length > 1 ? h("select",{class:"i", style:"flex:1;min-width:0", "aria-label":"社員で絞り込む", onchange:e=>{ B.who = e.target.value; B.lim = 30; paint(); }},
+        names.length > 1 ? h("select",{class:"i", style:"flex:1;min-width:0", "aria-label":"社員で絞り込む", onchange:e=>{ B.who = e.target.value; B.lim = L0; paint(); }},
           [["","社員：全員"], ...names.map(n=>[n,n])].map(([v,l])=>h("option",{value:v, selected:B.who===v}, l))) : null,
-        h("button",{type:"button", class:"btn sm"+(B.photo?" primary":""), style:"white-space:nowrap", "aria-pressed":String(B.photo), onclick:e=>{ B.photo = !B.photo; B.lim = 30; e.currentTarget.classList.toggle("primary", B.photo); e.currentTarget.setAttribute("aria-pressed", String(B.photo)); paint(); }}, "📷 写真あり")),
-      h("div",{class:"chip-row",style:"margin:0"}, kinds.map(([v,l])=>h("button",{type:"button","aria-pressed":String(B.kind===v), onclick:e=>{ B.kind = v; B.lim = 30; e.currentTarget.parentNode.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed", String(b===e.currentTarget))); paint(); }}, l)))),
+        h("button",{type:"button", class:"btn sm"+(B.photo?" primary":""), style:"white-space:nowrap", "aria-pressed":String(B.photo), onclick:e=>{ B.photo = !B.photo; B.lim = L0; e.currentTarget.classList.toggle("primary", B.photo); e.currentTarget.setAttribute("aria-pressed", String(B.photo)); paint(); }}, "📷 写真あり")),
+      h("div",{class:"chip-row",style:"margin:0"}, kinds.map(([v,l])=>h("button",{type:"button","aria-pressed":String(B.kind===v), onclick:e=>{ B.kind = v; B.lim = L0; e.currentTarget.parentNode.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed", String(b===e.currentTarget))); paint(); }}, l)))))]
+      : [
+      h("div",{class:"row",style:"gap:8px;flex-wrap:nowrap"},
+        names.length > 1 ? h("select",{class:"i", style:"flex:1;min-width:0", "aria-label":"社員で絞り込む", onchange:e=>{ B.who = e.target.value; B.lim = L0; paint(); }},
+          [["","社員：全員"], ...names.map(n=>[n,n])].map(([v,l])=>h("option",{value:v, selected:B.who===v}, l))) : null,
+        h("button",{type:"button", class:"btn sm"+(B.photo?" primary":""), style:"white-space:nowrap", "aria-pressed":String(B.photo), onclick:e=>{ B.photo = !B.photo; B.lim = L0; e.currentTarget.classList.toggle("primary", B.photo); e.currentTarget.setAttribute("aria-pressed", String(B.photo)); paint(); }}, "📷 写真あり")),
+      h("div",{class:"chip-row",style:"margin:0"}, kinds.map(([v,l])=>h("button",{type:"button","aria-pressed":String(B.kind===v), onclick:e=>{ B.kind = v; B.lim = L0; e.currentTarget.parentNode.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed", String(b===e.currentTarget))); paint(); }}, l)))])),
     list);
   paint();
   return box;
@@ -3475,10 +3564,10 @@ function karteRecSection(c){
   if (!S.isOwner || S.guest || STANDALONE) return null;
   const X = resState();
   if (!X.loaded && !X.loading) setTimeout(resLoad, 0);
-  const rs = X.loaded ? resValid().filter(r=>sameShop(r.shop, c.name)) : [];
+  const rs = X.loaded ? ((karteIndex()||{})[c.id] || []) : [];
   const staff = [...new Set(rs.map(r=>r.name).filter(Boolean))];
-  return h("section",{class:"sec"}, h("h2",null,"営業記録", h("span",{class:"c"}, X.loaded ? rs.length+"件"+(staff.length ? "（"+staff.join("、")+"）" : "") : "読み込み中…")),
-    h("p",{class:"small muted",style:"margin:0"},"社員が営業記録アプリで付けた、このお店の記録です（店名が同じ・ほぼ同じものをまとめています）。"),
+  return h("section",{class:"sec", id:"karte-recs"}, h("h2",null,"営業記録", h("span",{class:"c"}, X.loaded ? rs.length+"件"+(staff.length ? "（"+staff.join("、")+"）" : "") : "読み込み中…")),
+    h("p",{class:"small muted",style:"margin:0"},"社員が付けた営業記録は、ここに自動でたまっていきます（店名が同じ・ほぼ同じものをまとめています）。"+((c.aliases||[]).filter(a=>a!==c.name).length ? "　記録での書き方："+c.aliases.filter(a=>a!==c.name).join("、") : "")),
     (()=>{ /* 電話で約束した次の予定（今日以降で一番近いもの） */
       const nx = rs.filter(r=>r.kind==="call" && r.nextDate && r.nextDate>=today()).sort((a,b)=>a.nextDate.localeCompare(b.nextDate))[0];
       const last = rs.filter(r=>r.kind==="call").sort((a,b)=>String(b.at).localeCompare(String(a.at)))[0];
@@ -3489,7 +3578,63 @@ function karteRecSection(c){
       : h("div",{class:"log"}, h("div",{class:"empty"},"読み込んでいます…")));
 }
 /* 記録のお店に合う顧客カルテ（店名のゆれは吸収）。あれば開くボタン、なければ登録ボタン */
-function karteFor(name){ return (S.customers||[]).find(c=>sameShop(c.name, name)); }
+/* 顧客カルテの自動登録（社長版）：承認済みの社員の記録に出てきたお店で、カルテがないものを作る。
+   店名が近い（同じ店とみなせる）ものは1つのカルテにまとめ、記録はカルテの「営業記録」に自動でたまる。
+   一度自動で作ったお店は data/users/<社長>/karte_auto に覚え、カルテを消しても作り直さない */
+let karteAutoBusy = false;
+async function karteAutoCreate(){
+  if (karteAutoBusy || STANDALONE || !S.isOwner || !S.custLoaded || !can("custEdit") || !S.db || !S.uid || !resState().loaded) return;
+  karteAutoBusy = true;
+  try {
+    const ref = S.db.collection("data/users/"+S.uid).doc("karte_auto");
+    const snap = await ref.get(); const done = Array.isArray(snap.exists && snap.data().done) ? [...snap.data().done] : [];
+    const groups = [];
+    for (const r of resValid()){
+      if (!r.shop || r.kind==="karte" || r.kind==="join" || r.kind==="cancel") continue;
+      const nm = String(r.shop).trim().replace(/\s+/g," ");
+      if (shopKey(nm).length < 2 || karteFor(nm) || done.some(d=>sameShop(d.k, nm))) continue;
+      let g = groups.find(g=>g.names.some(n=>sameShop(n, nm)));
+      if (!g) groups.push(g = {names:[], recs:[]});
+      g.names.push(nm); g.recs.push(r);
+    }
+    let n = 0;
+    for (const g of groups.slice(0, 30)){
+      const cnt = {}; g.names.forEach(x=>{ cnt[x] = (cnt[x]||0) + 1; });
+      const latest = [...g.recs].sort((a,b)=>String(b.at||"").localeCompare(String(a.at||"")));
+      const name = Object.keys(cnt).sort((a,b)=>cnt[b]-cnt[a] || a.split(" ").length-b.split(" ").length || latest.findIndex(r=>r.shop.trim().replace(/\s+/g," ")===a) - latest.findIndex(r=>r.shop.trim().replace(/\s+/g," ")===b))[0];
+      const person = (latest.find(r=>r.person) || {}).person || "";
+      const doc = S.db.collection("customers").doc();
+      try {
+        await doc.set({...blankCustomer(), name, contactPerson:person, aliases:[...new Set(g.names)], diagnoses:[], trades:[], tastings:[], claims:[], contacts:[], sims:[], auto:true,
+          createdAt:nowIso(), createdBy:S.uid, updatedAt:nowIso()});
+        done.push({k:shopKey(name), id:doc.id, at:nowIso()}); n++;
+      } catch(e){}
+    }
+    if (n){ try { await ref.set({done:done.slice(-2000)}); } catch(e){} toast("営業記録のお店 "+n+"件を顧客カルテに自動で登録しました"); }
+    /* 記録で使われた店名の書き方を、カルテに覚えておく（カルテの店名を直しても、記録がたまり続けるように） */
+    for (const c of (S.customers||[])){
+      const seen = new Set([c.name, ...(c.aliases||[])]), add = [];
+      for (const r of resValid()){ const nm = String(r.shop||"").trim().replace(/\s+/g," "); if (!nm || seen.has(nm)) continue; if (karteFor(nm)===c){ seen.add(nm); add.push(nm); } }
+      if (add.length){ try { await S.db.doc("customers/"+c.id).update({aliases:[...(c.aliases||[]), ...add].slice(-50)}); } catch(e){} }
+    }
+  } catch(e){}
+  karteAutoBusy = false;
+}
+/* カルテとお店の名前が合うか：カルテの店名か、これまでに記録で使われた書き方（aliases）のどれかと同じ店なら合う */
+const karteHas = (c, name) => sameShop(c.name, name) || (c.aliases||[]).some(a=>sameShop(a, name));
+function karteFor(name){ return (S.customers||[]).find(c=>sameShop(c.name, name)) || (S.customers||[]).find(c=>karteHas(c, name)); }
+/* カルテごとの営業記録（社長版）。記録は1つのカルテにだけ入れる（店名がそのまま合うカルテを優先） */
+let karteIdxCache = null;
+function karteIndex(){
+  const X = resState(); if (!X.loaded) return null;
+  const recs = resValid(), cs = S.customers || [];
+  if (karteIdxCache && karteIdxCache.recs===X.recs && karteIdxCache.cs===cs && karteIdxCache.n===recs.length) return karteIdxCache.map;
+  const map = {};
+  for (const r of recs){ if (!r.shop || r.kind==="join" || r.kind==="cancel") continue; const c = karteFor(r.shop); if (c) (map[c.id] = map[c.id] || []).push(r); }
+  for (const k in map) map[k].sort((a,b)=>String(b.at||"").localeCompare(String(a.at||"")));
+  karteIdxCache = {recs:X.recs, cs, n:recs.length, map};
+  return map;
+}
 function karteLink(name){
   if (!can("custView") || !name) return null;
   const c = karteFor(name);
@@ -4215,7 +4360,7 @@ async function unlockPub(){
     if (subs.length) return;
     subs.push(db.collection("staff").onSnapshot(q=>{ const m={}; q.docs.forEach(d=>m[d.id]=d.data()); S.staff=m; scheduleRender(); }, onErr));
     subs.push(db.collection("products").onSnapshot(q=>{ S.products = q.docs.map(d=>({id:d.id, ...normScale(d.data())})).sort((a,b)=>(a.demo?1:0)-(b.demo?1:0) || String(a.name).localeCompare(String(b.name),"ja")); scheduleRender(); }, onErr));
-    subs.push(db.collection("customers").onSnapshot(q=>{ S.customers = q.docs.map(d=>({id:d.id, ...d.data()})).sort((a,b)=>String(a.name).localeCompare(String(b.name),"ja")); scheduleRender(); }, onErr));
+    subs.push(db.collection("customers").onSnapshot(q=>{ S.customers = q.docs.map(d=>({id:d.id, ...d.data()})).sort((a,b)=>String(a.name).localeCompare(String(b.name),"ja")); const first = !S.custLoaded; S.custLoaded = true; if (first && resState().loaded) setTimeout(karteAutoCreate, 0); scheduleRender(); }, onErr));
     subs.push(db.doc("settings/pricing").onSnapshot(d=>{ S.pricing = d.exists ? d.data() : null; if (!(document.activeElement && String(document.activeElement.id).startsWith("pr-"))) S.pDraft = null; if (!(document.activeElement && String(document.activeElement.id).startsWith("mg-"))) S.mgDraft = null; scheduleRender(); }, onErr));
     subs.push(db.doc("settings/extras").onSnapshot(d=>{ S.extras = d.exists ? d.data() : null; scheduleRender(); }, onErr));
     subs.push(db.doc("settings/staff_key").onSnapshot(d=>{ S.staffKey = d.exists ? d.data() : null; applyStaffKey(S.staffKey); scheduleRender(); }, onErr));
