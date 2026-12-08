@@ -145,6 +145,11 @@ textarea.i.grow{min-height:120px;resize:none;overflow:hidden;line-height:1.7}
 .rfilter{display:flex;flex-direction:column;gap:8px}
 .dgroup{display:flex;flex-direction:column;gap:6px}
 .dhead{display:flex;justify-content:space-between;font-size:12px;font-weight:700;color:var(--muted);padding:0 2px}
+.dfold{border:1px solid var(--line);border-radius:var(--r);background:var(--surface);overflow:hidden}
+.dfold.open{border-color:var(--green-mid)}
+.dfhead{all:unset;box-sizing:border-box;width:100%;display:flex;align-items:center;gap:10px;padding:12px 14px;cursor:pointer;min-height:56px}
+.dfhead:focus-visible{outline:3px solid var(--green-mid);outline-offset:-3px}
+.dfbody{padding:0 10px 10px}
 .rrow{padding:0!important}
 .rsum{all:unset;box-sizing:border-box;width:100%;display:flex;align-items:center;gap:10px;padding:12px 14px;cursor:pointer;min-height:56px}
 .rsum:focus-visible{outline:3px solid var(--green-mid);outline-offset:-3px}
@@ -3243,9 +3248,9 @@ function recordView(){
         R.editing ? h("button",{class:"btn ghost", style:"margin-left:8px", onclick:stopEdit},"やめる") : null)),
     S.isOwner && !STANDALONE ? recStaffAllView() : null,
     /* 自分の記録：日付ごと・お店ごとにまとめ、1件1行に畳む（押すと中身と「直す・取り消す」が開く） */
-    h("section",{class:"sec"}, h("h2",null,"自分の記録", h("span",{class:"c"},"この端末から送った分")),
+    h("section",{class:"sec"}, h("h2",null,"自分の記録", h("span",{class:"c"},"この端末から送った分・日付ごと")),
       recBrowser("mine", log, {
-        lim: 10, hideName: true, compact: true, empty: "まだ記録はありません。",
+        lim: 10, dlim: 7, hideName: true, compact: true, empty: "まだ記録はありません。",
         badge: x => x.unsent ? h("span",{class:"pill warn"},"未送信") : null,
         detail: x => h("div",{class:"stack",style:"gap:8px"},
           x.kind==="deal" ? h("div",{class:"small"}, (x.product||"")+(x.size && x.size!=="any" ? " "+x.size : "")+"　"+num(x.kg,1).replace(/\.0$/,"")+"kg × "+yen(x.price)+"/kg"+(x.newDeal===false?"（既存）":"（新規）")) : null,
@@ -3434,6 +3439,26 @@ async function resSendDeletes(){
 /* 一覧は1行ずつの短い表示にして、押した記録だけ中身（メモ・添付・写真）を開く。
    検索の入力中は画面全体を作り直さず、一覧の部分だけを書き換える（入力欄から指が離れないように） */
 const WEEK = ["日","月","火","水","木","金","土"];
+const dayLabel = d => { try { const t = new Date(d+"T00:00:00"); if (isNaN(t)) return d || "（日付なし）"; return d.replace(/-/g,"/")+"（"+WEEK[t.getDay()]+"）"; } catch(e){ return d; } };
+/* 記録を日付ごとにまとめる（新しい日から）。日付は記録した日（date）、なければ送った日時（at） */
+function recByDay(rs){
+  const m = new Map();
+  for (const r of rs){ const d = String(r.date || r.at || "").slice(0,10); if (!m.has(d)) m.set(d, {d, rs:[]}); m.get(d).rs.push(r); }
+  return [...m.values()].sort((a,b)=>b.d.localeCompare(a.d));
+}
+/* 日付の引き出し：押すと開く・閉じる。閉じていても件数と内訳（訪問・成約など）がわかる */
+function dayFolder(g, open, toggle, body, hideName){
+  const deals = g.rs.filter(r=>r.kind==="deal").length, phs = g.rs.reduce((a,r)=>a+((r.photos||[]).length),0);
+  const staff = hideName ? [] : [...new Set(g.rs.map(r=>r.name).filter(Boolean))];
+  const kinds = REC_KINDS.map(([k,l])=>{ const n = g.rs.filter(r=>r.kind===k).length; return n ? (k==="sample" ? "サンプル" : l)+n : ""; }).filter(Boolean).join("・");
+  return h("div",{class:"dfold"+(open?" open":"")},
+    h("button",{type:"button", class:"dfhead", "aria-expanded":String(open), onclick:toggle},
+      h("span",{class:"rmain"}, h("b",{style:"font-size:16px"}, dayLabel(g.d)+(g.d===today() ? "　今日" : "")),
+        h("span",{class:"small muted"}, [kinds, staff.length > 2 ? staff.length+"人" : staff.join("・")].filter(Boolean).join("　"))),
+      h("span",{class:"shopstat"}, h("b",null, g.rs.length+"件"), h("span",null, [deals ? "成約"+deals : "", phs ? "📷"+phs : ""].filter(Boolean).join("・"))),
+      h("span",{class:"chev","aria-hidden":"true"}, open ? "▲" : "▼")),
+    open ? h("div",{class:"dfbody"}, body()) : null);
+}
 function recHay(r){
   return normQ([r.shop, r.name, r.memo, r.product, r.size, r.qty, r.react, r.person, r.callResult, r.detail, r.detailLabel, REC_LABEL[r.kind], r.quote?.no, (r.photos||[]).map(p=>p && p.type).join(" ")].filter(Boolean).join(" "));
 }
@@ -3462,8 +3487,11 @@ function recStaffAllView(){
 function recBrowser(key, recs, opt){
   recs = recs.filter(r=>r.kind!=="join");   // 社員登録の合図は記録の一覧に出さない
   const L0 = opt.lim || 30;
-  const B = (S.br = S.br || {})[key] || (S.br[key] = {q:"", kind:"", who:"", photo:false, lim:L0, open:{}, view:"date", shopOpen:{}});
+  const D0 = opt.dlim || 14;   // 日付ごと：最初に出す日数
+  const B = (S.br = S.br || {})[key] || (S.br[key] = {q:"", kind:"", who:"", photo:false, lim:L0, open:{}, view:"date", shopOpen:{}, dayOpen:{}, dlim:D0});
   if (!B.shopOpen) B.shopOpen = {};
+  if (!B.dayOpen) B.dayOpen = {};
+  if (!B.dlim) B.dlim = D0;
   const names = [...new Set(recs.map(r=>r.name).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"ja"));
   const box = h("div",{class:"stack",style:"gap:10px"});
   const list = h("div",{class:"stack",style:"gap:10px"});
@@ -3489,11 +3517,10 @@ function recBrowser(key, recs, opt){
         h("span",{class:"chev","aria-hidden":"true"}, open ? "▲" : "▼")),
       open ? h("div",{class:"rbody"}, opt.detail(r)) : null);
   };
-  const dayLabel = d => { try { const t = new Date(d+"T00:00:00"); return d.replace(/-/g,"/")+"（"+WEEK[t.getDay()]+"）"; } catch(e){ return d; } };
   const paint = () => {
     const rs = filtered(), searching = !!normQ(B.q), filt = B.q || B.kind || B.who || B.photo;
     const top = h("div",{class:"row",style:"gap:6px"}, h("b",null, rs.length+"件"), h("span",{class:"small muted"}, searching ? "（全期間から検索）" : (opt.scopeLabel||"")),
-      filt ? h("button",{type:"button", class:"linkbtn small", style:"margin-left:auto", onclick:()=>{ Object.assign(B,{q:"",kind:"",who:"",photo:false,lim:L0}); render(); }},"絞り込みを解除") : null);
+      filt ? h("button",{type:"button", class:"linkbtn small", style:"margin-left:auto", onclick:()=>{ Object.assign(B,{q:"",kind:"",who:"",photo:false,lim:L0,dlim:D0,dayOpen:{}}); render(); }},"絞り込みを解除") : null);
     const emptyEl = h("div",{class:"log"}, h("div",{class:"empty"}, filt ? "条件に合う記録はありません。" : (opt.empty||"記録はありません。")));
     let body, more = null;
     if (B.view==="shop"){
@@ -3519,10 +3546,14 @@ function recBrowser(key, recs, opt){
       if (shops.length > B.lim) more = h("div",null, h("button",{class:"btn sm", onclick:()=>{ B.lim += L0; paint(); }}, "もっと見る（残り"+(shops.length-B.lim)+"店）"));
       top.firstChild.textContent = shops.length+"店・"+rs.length+"件";
     } else {
-      const shown = rs.slice(0, B.lim), groups = []; let cur = null;
-      for (const r of shown){ const d = String(r.date || r.at || "").slice(0,10); if (!cur || cur.d!==d){ cur = {d, rs:[]}; groups.push(cur); } cur.rs.push(r); }
-      body = groups.length ? groups.map(g=>h("div",{class:"dgroup"}, h("div",{class:"dhead"}, dayLabel(g.d), h("span",null, g.rs.length+"件")), h("div",{class:"log"}, g.rs.map(rowEl)))) : emptyEl;
-      if (rs.length > B.lim) more = h("div",null, h("button",{class:"btn sm", onclick:()=>{ B.lim += L0; paint(); }}, "もっと見る（残り"+(rs.length-B.lim)+"件）"));
+      /* 日付ごと：1日ずつの引き出しにしまう。いちばん新しい日だけ開いておく（検索・絞り込み中は全部開く）。開け閉めは覚えておく */
+      const days = recByDay(rs), shown = days.slice(0, B.dlim);
+      body = shown.length ? h("div",{class:"stack",style:"gap:8px"}, shown.map((g,i)=>{
+        const open = B.dayOpen[g.d]!==undefined ? B.dayOpen[g.d] : (i===0 || !!filt);
+        return dayFolder(g, open, ()=>{ B.dayOpen[g.d] = !open; paint(); }, ()=>h("div",{class:"log"}, g.rs.map(rowEl)), opt.hideName);
+      })) : emptyEl;
+      if (days.length > B.dlim) more = h("div",null, h("button",{class:"btn sm", onclick:()=>{ B.dlim += D0; paint(); }}, "もっと前の日を見る（残り"+(days.length-B.dlim)+"日）"));
+      top.firstChild.textContent = days.length+"日・"+rs.length+"件";
     }
     list.replaceChildren(...[top, body, more].flat(Infinity).filter(Boolean));
   };
@@ -3530,7 +3561,7 @@ function recBrowser(key, recs, opt){
   const kinds = [["","すべて"], ...REC_KINDS.map(([k,l])=>[k, k==="sample" ? "サンプル" : l])];
   box.append(
     h("div",{class:"rfilter"},
-      h("div",{class:"seg2", role:"tablist"}, [["date","日付順"],["shop","お店ごと"]].map(([v,l])=>h("button",{type:"button", role:"tab", "aria-selected":String(B.view===v), onclick:e=>{ B.view = v; B.lim = L0; e.currentTarget.parentNode.querySelectorAll("button").forEach(b=>b.setAttribute("aria-selected", String(b===e.currentTarget))); paint(); }}, l))),
+      h("div",{class:"seg2", role:"tablist"}, [["date","日付ごと"],["shop","お店ごと"]].map(([v,l])=>h("button",{type:"button", role:"tab", "aria-selected":String(B.view===v), onclick:e=>{ B.view = v; B.lim = L0; e.currentTarget.parentNode.querySelectorAll("button").forEach(b=>b.setAttribute("aria-selected", String(b===e.currentTarget))); paint(); }}, l))),
       h("input",{class:"i", type:"search", id:"br-q-"+key, enterkeyhint:"search", placeholder: opt.hideName ? "店名・メモ・商品で検索" : "店名・メモ・商品・社員名で検索", value:B.q,
         oninput:e=>{ B.q = e.target.value; B.lim = L0; clearTimeout(tm); tm = setTimeout(paint, 200); }}),
       ...(opt.compact ? [h("details",{class:"x"}, h("summary",{class:"small"},(opt.hideName ? "種類・写真で絞り込む" : "社員・種類・写真で絞り込む")), h("div",{class:"rfilter"},
