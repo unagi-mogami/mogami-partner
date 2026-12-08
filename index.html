@@ -271,6 +271,7 @@ table.t tr:last-child td{border-bottom:none}
 
 .gate{max-width:520px;margin:40px auto;display:flex;flex-direction:column;gap:16px}
 .gate h1{font-size:28px}
+.recpop{position:fixed;left:50%;transform:translateX(-50%);top:calc(12px + env(safe-area-inset-top,0px));width:min(440px,calc(100% - 24px));background:var(--surface);color:var(--ink);border:2px solid var(--green-mid);border-radius:var(--r);box-shadow:0 10px 30px rgba(0,0,0,.18);padding:14px 16px;z-index:60;display:flex;flex-direction:column;gap:8px}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(80px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--paper);padding:10px 18px;border-radius:999px;font-size:13px;z-index:40;max-width:calc(100% - 32px)}
 @media (min-width:900px){.toast{bottom:24px}}
 .confirm{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:var(--red-soft);color:var(--red);padding:10px 12px;border-radius:8px;font-size:13px}
@@ -2681,6 +2682,7 @@ async function recFlush(){
     let q = lsGet(REC_Q_KEY, []);
     while (q.length){
       try { await recPost(q[0]); } catch(e){ break; }
+      try { pushRec(q[0]); } catch(e){}
       const log = lsGet(REC_LOG_KEY, []); log.unshift(q[0]); lsSet(REC_LOG_KEY, log.slice(0,300));
       q = lsGet(REC_Q_KEY, []).filter(x=>x.id!==q[0].id); lsSet(REC_Q_KEY, q);
     }
@@ -3135,6 +3137,167 @@ function mvInbox(R, me){
     h("div",{class:"row"}, todo.length ? h("button",{class:"btn primary", disabled:I.busy, onclick:accept}, I.busy ? "送っています…" : "私の記録にする（"+todo.length+"件）") : h("span",{class:"small muted"},"すべて記録済みです。"),
       h("button",{class:"btn sm ghost", onclick:drop}, todo.length ? "捨てる" : "閉じる")));
 }
+/* ============ 新しい営業記録の通知（独立版） ============ */
+/* だれかが記録を付けると、通知の受付係（push/Code.gs・Apps Script）がほかの社員の端末へ Web Push を送る。
+   iPhone：Declarative Web Push（web_push: 8030）をiPhoneがそのまま表示（アプリを閉じていてもロック画面に出る）。
+   Android など：sw.js が同じ中身を受け取って表示する。アプリを開いている時は、画面にポップアップも出す。
+   PUSH_URL が空のあいだは、通知の画面を出さない（受付係をデプロイしたURLを入れる） */
+const PUSH_URL = "";
+const PUSH_SEEN_KEY = "mogami.push.seen", PUSH_KEY_KEY = "mogami.push.key";
+const pushIOS = (() => { try { return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform==="MacIntel" && navigator.maxTouchPoints > 1); } catch(e){ return false; } })();
+const pushHome = () => { try { return matchMedia("(display-mode: standalone)").matches || navigator.standalone===true; } catch(e){ return false; } };
+const pushAble = () => { try { return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window; } catch(e){ return false; } };
+const pushOn = () => STANDALONE && !!PUSH_URL;
+const pushPerm = () => { try { return "Notification" in window ? Notification.permission : "none"; } catch(e){ return "none"; } };
+const pushUa = () => pushIOS ? "iPhone" : /Android/.test(navigator.userAgent) ? "Android" : "その他";
+function pushState(){ return S.push || (S.push = {sub:null, checked:false, busy:"", msg:"", err:""}); }
+async function pushApi(action, data){
+  const r = await fetch(PUSH_URL, {method:"POST", body:JSON.stringify({action, ...data}), headers:{"Content-Type":"text/plain;charset=utf-8"}});
+  const j = await r.json();
+  if (!j || !j.ok) throw Object.assign(new Error("ng"), {code: j && j.err});
+  return j;
+}
+const pushKeyBytes = b64 => { const s = atob(b64.replace(/-/g,"+").replace(/_/g,"/") + "===".slice((b64.length + 3) % 4)); return Uint8Array.from(s, c=>c.charCodeAt(0)); };
+let pushReg = null;
+async function pushInit(){
+  if (!pushOn() || !pushAble()) return;
+  const P = pushState();
+  try { pushReg = await navigator.serviceWorker.register("sw.js", {updateViaCache:"none"}); pushReg.update().catch(()=>{}); } catch(e){ return; }
+  try { P.sub = await pushReg.pushManager.getSubscription(); } catch(e){ P.sub = null; }
+  P.checked = true;
+  if (!lsGet(PUSH_KEY_KEY, "")) pushApi("key", {}).then(j=>lsSet(PUSH_KEY_KEY, j.key)).catch(()=>{});
+  const me = recMe();
+  /* 名前が変わった時なども受付係に知らせ直す（登録が消えていても、ここで戻る） */
+  if (P.sub && me && me.code && pushPerm()==="granted") pushApi("sub", {code:me.code, name:me.name, sub:P.sub.toJSON(), ua:pushUa()}).catch(()=>{});
+  if (S.route==="record") scheduleRender();
+}
+async function pushEnable(){
+  const P = pushState(), me = recMe();
+  if (!me || !me.code) return toast("先に「みんなの記録」で社員コードを登録してください");
+  if (P.busy) return;
+  P.busy = "on"; P.err = ""; P.msg = "";
+  try {
+    /* iPhoneは、ボタンを押したその場で許可を聞かないと断られるので、最初に聞く */
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") throw new Error(perm==="denied" ? "通知が止められています。iPhoneの「設定」→「通知」→「MOGAMI」をオンにしてから、もう一度押してください。" : "「許可」を押さないと通知は届きません。もう一度押してください。");
+    render();
+    if (!pushReg) pushReg = await navigator.serviceWorker.register("sw.js", {updateViaCache:"none"});
+    await navigator.serviceWorker.ready;
+    let key = lsGet(PUSH_KEY_KEY, "");
+    if (!key){ key = (await pushApi("key", {})).key; lsSet(PUSH_KEY_KEY, key); }
+    let sub = await pushReg.pushManager.getSubscription();
+    if (sub){ const k = sub.options && sub.options.applicationServerKey; if (k && btoa(String.fromCharCode(...new Uint8Array(k))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")!==key){ await sub.unsubscribe(); sub = null; } }
+    if (!sub) sub = await pushReg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:pushKeyBytes(key)});
+    await pushApi("sub", {code:me.code, name:me.name, sub:sub.toJSON(), ua:pushUa()});
+    P.sub = sub;
+    P.msg = "通知をオンにしました。下の「テスト通知」で、ロック画面に届くか確かめてください。";
+  } catch(e){
+    P.err = e && e.code==="code" ? "社員コードが合いません。社長に確認してください。" : e && e.message && e.message!=="ng" && !/fetch/i.test(e.message) ? e.message : "通知をオンにできませんでした。電波の良い所でもう一度押してください。";
+  }
+  P.busy = ""; render();
+}
+async function pushTest(){
+  const P = pushState(), me = recMe();
+  if (!P.sub || !me || !me.code || P.busy) return;
+  P.busy = "test"; P.err = "";
+  P.msg = "約10秒後に、この端末だけへテスト通知を送ります。今すぐ画面をロックして待ってください。";
+  render();
+  try {
+    const j = await pushApi("test", {code:me.code, name:me.name, endpoint:P.sub.endpoint, sub:P.sub.toJSON()});
+    const c = Number(j.status);
+    P.msg = c===201 ? "配信サービスが受け付けました（HTTP 201）。これは「受け付けた」という意味です。ロック画面に通知が出たかは、iPhoneの実機で確かめてください。"
+      : c>=200 && c<300 ? "配信サービスが受け付けました（HTTP "+c+"）。ロック画面に出たかを実機で確かめてください。"
+      : c===404 || c===410 ? "この端末の受け取り登録が切れていました（HTTP "+c+"）。「通知の設定をやり直す」を押してください。"
+      : "配信サービスが受け付けませんでした（HTTP "+(c||"通信エラー")+"）。「通知の設定をやり直す」を押して、もう一度試してください。";
+  } catch(e){
+    P.msg = ""; P.err = e && e.code==="code" ? "社員コードが合いません。" : "テスト通知を頼めませんでした（画面を閉じると結果が出ないことがあります）。電波の良い所でもう一度押してください。";
+  }
+  P.busy = ""; render();
+}
+async function pushRedo(){
+  const P = pushState(), me = recMe();
+  try { const sub = pushReg && await pushReg.pushManager.getSubscription(); if (sub){ if (me && me.code) await pushApi("unsub", {code:me.code, endpoint:sub.endpoint}).catch(()=>{}); await sub.unsubscribe(); } } catch(e){}
+  P.sub = null; lsSet(PUSH_KEY_KEY, "");
+  await pushEnable();
+}
+/* 記録を送れたら、ほかの社員へ通知を頼む（新しい記録だけ。直し・取り消し・社員登録は送らない） */
+function pushRec(rec){
+  if (!pushOn() || !rec || rec.edit || !REC_KINDS.some(([k])=>k===rec.kind)) return;
+  const me = recMe(); if (!me || !me.code) return;
+  const P = pushState();
+  pushApi("rec", {code:me.code, id:rec.id, name:rec.name, kind:rec.kind, shop:rec.shop||"", product:rec.product||"", endpoint:P.sub ? P.sub.endpoint : ""}).catch(()=>{});
+}
+/* アプリを開いた時：ほかの人の新しい記録があれば、だれが付けたかをポップアップで出す。アイコンの件数も消す */
+let recPopLast = 0;
+async function recPopupCheck(force){
+  if (!STANDALONE || !REC_PHOTO_URL) return;
+  const me = recMe(); if (!me || !me.code) return;
+  if (!force && Date.now()-recPopLast < 90000) return;
+  recPopLast = Date.now();
+  try { if (navigator.clearAppBadge) navigator.clearAppBadge().catch(()=>{}); } catch(e){}
+  const P = pushState();
+  if (pushOn() && P.sub) pushApi("seen", {code:me.code, endpoint:P.sub.endpoint}).catch(()=>{});
+  const A = recAllState();
+  await recAllLoad(me.code, true);
+  if (!A.loaded) return;
+  const seen = lsGet(PUSH_SEEN_KEY, "");
+  const latest = A.list.reduce((m,r)=>String(r.at||"")>m ? String(r.at||"") : m, "");
+  if (latest > seen) lsSet(PUSH_SEEN_KEY, latest);
+  if (!seen) return;   // 初めての時は、これまでの記録を出さない
+  const nk = n => String(n||"").replace(/[\s　]+/g,"");
+  const fresh = A.list.filter(r=>String(r.at||"") > seen && nk(r.name)!==nk(me.name) && REC_KINDS.some(([k])=>k===r.kind));
+  if (fresh.length) recPopup(fresh);
+}
+function recPopup(list){
+  const old = document.getElementById("recPop"); if (old) old.remove();
+  const n = list.length;
+  const close = () => { el.remove(); clearTimeout(recPopup.t); };
+  const el = h("div",{class:"recpop", id:"recPop", role:"alert"},
+    h("div",{class:"row",style:"justify-content:space-between;gap:8px;flex-wrap:nowrap"}, h("b",{style:"font-size:16px"},"🔔 新しい営業記録 "+n+"件"), h("button",{class:"linkbtn small", type:"button", onclick:close},"閉じる")),
+    h("div",{class:"stack",style:"gap:4px"}, list.slice(0,4).map(r=>h("div",{class:"small"}, h("b",null,(r.name||"")+" さん"), "　"+(REC_LABEL[r.kind]||r.kind)+"　"+(r.shop||"")))),
+    n > 4 ? h("div",{class:"small muted"},"ほか "+(n-4)+" 件") : null,
+    h("div",null, h("button",{class:"btn sm primary", type:"button", onclick:()=>{ close(); go("record"); setTimeout(()=>{ const x = document.getElementById("br-q-all"); if (x) x.scrollIntoView({behavior:"smooth", block:"start"}); }, 400); }},"みんなの記録を見る")));
+  document.body.append(el);
+  clearTimeout(recPopup.t); recPopup.t = setTimeout(close, 20000);
+}
+try {
+  if (STANDALONE){
+    setTimeout(()=>{ pushInit(); recPopupCheck(true); }, 2500);
+    document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState==="visible") recPopupCheck(); });
+    if (pushAble()) navigator.serviceWorker.addEventListener("message", e=>{
+      const d = e.data || {};
+      if (d.type==="mogami-push") recPopupCheck(true);                        // 開いている時に届いた通知
+      else if (d.type==="mogami-nav"){ const r = String(d.url||"").split("#")[1]; if (r && ROUTES.some(x=>x.id===r)) go(r); }
+    });
+  }
+} catch(e){}
+/* 営業記録の画面に出す：通知の設定・テスト */
+function pushPanel(me){
+  if (!pushOn()) return null;
+  const P = pushState(), perm = pushPerm(), on = !!P.sub && perm==="granted";
+  const rows = [
+    ["開き方", pushHome() ? "ホーム画面のアプリ ✅" : pushIOS ? "Safari ⚠️ ホーム画面に追加したアイコンから開いてください" : "ブラウザ"],
+    ["通知の許可", perm==="granted" ? "許可済み ✅" : perm==="denied" ? "止められている ❌" : perm==="none" ? "使えない ❌" : "まだ ⚠️"],
+    ["この端末の受け取り登録", P.sub ? "あり ✅" : "なし"]];
+  const need = !pushAble()
+    ? h("div",{class:"banner warn"}, h("div",null, pushIOS && !pushHome()
+        ? h("span",null, h("b",null,"iPhoneは、ホーム画面に追加すると通知が届きます。"), h("br"), "Safariでこのアプリを開く → 下の共有ボタン（□に↑）→「ホーム画面に追加」→ ホーム画面の「MOGAMI」から開いて、もう一度この画面へ。")
+        : "このブラウザでは通知が使えません。iPhoneはSafari（ホーム画面に追加）、AndroidはChromeで開いてください。"))
+    : !me.code ? h("div",{class:"banner info"}, h("div",null,"通知を使うには、下の「みんなの記録」で社員コードを登録してください。")) : null;
+  const inner = [
+    h("p",{class:"small",style:"margin:0"},"だれかが営業記録を付けると、このスマホに「だれが・何を記録したか」の通知が届きます。アプリを閉じていても、ロック画面に出ます。自分の記録は自分には届きません。"),
+    h("div",{class:"rank",style:"display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:13px"}, rows.map(([k,v])=>[h("span",{class:"muted"},k), h("span",null,v)])),
+    need,
+    P.msg ? h("div",{class:"banner info"}, h("div",null,P.msg)) : null,
+    P.err ? h("div",{class:"banner warn"}, h("div",null,P.err)) : null,
+    need ? null : h("div",{class:"row",style:"gap:8px"},
+      on ? h("button",{class:"btn sm primary", type:"button", disabled:!!P.busy, onclick:pushTest}, P.busy==="test" ? "10秒後に届きます…" : "テスト通知（約10秒後にこの端末へ）")
+         : h("button",{class:"btn primary", type:"button", disabled:!!P.busy, onclick:pushEnable}, P.busy==="on" ? "設定しています…" : "通知をオンにする"),
+      on ? h("button",{class:"btn sm ghost", type:"button", disabled:!!P.busy, onclick:pushRedo},"通知の設定をやり直す") : null),
+    on ? h("p",{class:"small muted",style:"margin:0"},"テストのやり方：ボタンを押したらすぐ画面をロック → 約10秒でロック画面に届けばOK。届いた通知を押すと、このアプリの営業記録が開きます。") : null];
+  return on ? h("details",{class:"x", open: !!(P.open || P.msg || P.err || P.busy), ontoggle:e=>{ P.open = e.target.open; }}, h("summary",null,"🔔 通知はオンです（設定・テスト）"), h("div",{class:"panel stack"}, ...inner))
+    : h("section",{class:"panel stack"}, h("h2",{style:"font-size:18px"},"🔔 新しい記録の通知"), ...inner);
+}
 function recordView(){
   const me = recMe();
   if (!me) return recRegisterView();
@@ -3208,6 +3371,7 @@ function recordView(){
     h("div",{class:"pagehead"}, h("h1",null,"営業記録"), h("p",null, me.name+" さん　／　今日 "+fmtDate(today()))),
     unsent ? h("div",{class:"banner warn"}, h("div",null,"まだ送れていない記録が "+unsent+" 件あります。電波の良い所で自動で送ります。 ", h("button",{class:"btn sm", onclick:()=>recFlush().then(()=>render())},"今すぐ送る"))) : null,
     mvInbox(R, me),
+    pushPanel(me),
     h("div",{class:"kpis"}, REC_KINDS.map(([k,l])=>h("div",{class:"kpi"}, h("div",{class:"l"},"今月の"+l), h("div",{class:"v"}, String(month.filter(x=>x.kind===k).length)), h("div",{class:"d muted"},"件")))),
     h("section",{class:"panel stack", id:"rec-form", style: R.editing ? "border:2px solid var(--green-solid)" : null},
       h("h2",{style:"font-size:18px"}, R.editing ? "記録を直す" : "記録する"),
