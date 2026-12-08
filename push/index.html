@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>通知の受付係を置く</title>
+<style>
+body{margin:0;font:16px/1.6 -apple-system,"Hiragino Sans",sans-serif;background:#F5F6F2;color:#1B1F1D}
+main{max-width:560px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:22px;margin:0 0 6px}
+ol{padding-left:1.3em}li{margin:0 0 14px}
+.btn{display:block;width:100%;box-sizing:border-box;border:0;border-radius:12px;background:#1E5B3A;color:#fff;font-size:17px;font-weight:700;padding:15px;text-align:center;text-decoration:none;margin:8px 0}
+.btn.sub{background:#fff;color:#1E5B3A;border:2px solid #1E5B3A}
+.note{font-size:13px;color:#5b625e}
+#st{font-weight:700;color:#1E5B3A;min-height:1.4em}
+</style></head><body><main>
+<h1>通知の受付係を置く（1回だけ）</h1>
+<p class="note">営業記録の通知を送るGoogleのプログラムを、社長のGoogleアカウントに置きます。iPhoneでできます。</p>
+<ol>
+<li><b>プログラムをコピー</b><button class="btn" id="cp" type="button">プログラムをコピーする</button><div id="st"></div></li>
+<li><b>Apps Script を開く</b><a class="btn sub" href="https://script.google.com/create" target="_blank" rel="noopener">新しいプロジェクトを作る</a>
+<span class="note">開いたら、Safariの「ぁあ」（または「AA」）→「デスクトップ用Webサイトを表示」にすると操作しやすくなります。</span></li>
+<li><b>貼り付けて保存</b><br>最初から入っている <code>function myFunction() {…}</code> を全部消して、コピーしたものを貼り付け → 上の 💾（保存）。</li>
+<li><b>デプロイ</b><br>右上「デプロイ」→「新しいデプロイ」→ 歯車 ⚙ で「ウェブアプリ」<br>
+・次のユーザーとして実行：<b>自分</b><br>・アクセスできるユーザー：<b>全員</b><br>→「デプロイ」→「アクセスを承認」→ 自分のアカウント →（「安全ではない」と出たら「詳細」→「〜に移動」）→「許可」</li>
+<li><b>URLを送る</b><br>最後に出る「ウェブアプリ」のURL（<code>https://script.google.com/macros/s/…/exec</code>）をコピーして、Claudeとのチャットに貼ってください。</li>
+</ol>
+<p class="note">このプログラムは、営業記録を付けた時に、ほかの社員のスマホへ通知を送るだけのものです。社員コードは今の受付係で確かめるので、ここに入れる必要はありません。</p>
+<script>
+{
+  let code = "";
+  const st = document.getElementById("st");
+  fetch("Code.gs", {cache: "no-store"}).then(r => r.ok ? r.text() : Promise.reject()).then(t => { code = t; }).catch(() => { st.textContent = "プログラムを読み込めませんでした。開き直してください。"; });
+  document.getElementById("cp").addEventListener("click", async () => {
+    if (!code) { st.textContent = "まだ読み込み中です。少し待って、もう一度押してください。"; return; }
+    try { await navigator.clipboard.writeText(code); st.textContent = "コピーしました ✅（" + code.split("\n").length + "行）"; }
+    catch (e) {
+      const ta = document.createElement("textarea"); ta.value = code; ta.style.cssText = "width:100%;height:160px;font-size:12px"; ta.readOnly = true;
+      st.textContent = "下の枠を長押し →「すべてを選択」→「コピー」してください。"; st.after(ta); ta.focus(); ta.select();
+    }
+  });
+}
+</script>
+</main></body></html>
