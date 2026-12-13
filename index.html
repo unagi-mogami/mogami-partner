@@ -2502,6 +2502,7 @@ function shareView(){
       h("p",{class:"small",style:"margin:0"},"商品マスタ・価格ルール・顧客カルテの管理と、LINEで届いた内容の取り込みは、このclaude.ai版で行います。社員には送らないでください。")),
     staffCodePanel(),
     staffLeavePanel(),
+    photoScriptPanel(),
     S.isOwner ? backupPanel() : null);
 }
 function backupPanel(){
@@ -2622,11 +2623,73 @@ function staffCodePanel(){
       : h("div",null, h("button",{class:"btn", disabled:st.busy, onclick:show}, st.busy ? "確認しています…" : "社員コードを表示する")),
     st.err ? h("div",{class:"banner warn"}, h("div",null, st.err)) : null);
 }
+/* 写真の受付係（Apps Script）第4版：社員コードの答え合わせ用の値を受付係のプログラムに入れておくと、
+   社員コードを新しくしても受付係の設定（STAFF_CODE）の貼り替えがいらない。値はコードそのものではない
+   （コードを100回ハッシュした先頭16バイト）。いまの版から100版先までを入れる。 */
+const PHOTO_SCRIPT_SETTINGS = "https://script.google.com/home/projects/1EQERIqHUjHP94_tRjxqG3YVqx7IGAGT-cBo7LAHMs85X7_b_3Zev8B2O/edit";
+const PHOTO_GAS_SPAN = 100;
+const PHOTO_GAS_TEMPLATE = "/**\n * MOGAMI PARTNER 営業記録の受付係（Google Apps Script）第4版\n * ・社員アプリから届いた写真を、Googleドライブ「MOGAMI_営業写真」のお店ごとのフォルダに保存\n * ・社員アプリの「みんなの記録」に、営業記録の一覧と写真を渡す（暗証番号などは外す）\n * ・社長がアプリで削除した記録を、スプレッドシートと写真から消す（1時間ごと・みんなの記録を開いた時）\n * どれも社員コードが合うときだけ動きます。\n *\n * 第4版から：社員コードの設定（STAFF_CODE）は不要です。\n *   このプログラムは社長画面「共有」の「受付係のプログラムをコピー」で作られ、これから先の社員コードの\n *   答え合わせ用の値（コードそのものではない）が入っています。社長が社員コードを新しくすると、\n *   新しいコードが届いた時点で古いコードは自動で使えなくなります（貼り替え作業はいりません）。\n */\n\nconst START_V = /*@@START_V@@*/1;\nconst CODE_HASHES = [/*@@HASHES@@*/];\nconst ROOT_NAME = 'MOGAMI_営業写真';\nconst TYPES = ['メニュー', '名刺', '店頭', 'その他'];\nconst MAX_BYTES = 3 * 1024 * 1024;\nconst REC_SHEET_ID = '1A3n07qLpLLU7UnfarlTAvbk1zRg7p1EAc-qrPDXE1HI'; // 営業記録のスプレッドシート\nconst LIST_MAX = 300;                                                // みんなの記録で返す件数（新しい順）\nconst HIDE_KEYS = ['pin', 'uid'];                                    // 社員どうしで見せない項目\n\nfunction doPost(e) {\n  try {\n    const d = JSON.parse(e.postData.contents);\n    const props = PropertiesService.getScriptProperties();\n    const v = codeVersion_(props, d.code);\n    if (!v) return out_({ ok: false, err: 'code' });\n    if (d.action === 'ping') return out_({ ok: true, v: v });\n    if (d.action === 'list') return out_(listRecords_());\n    if (d.action === 'photo') return out_(readPhoto_(props, d.id));\n    return out_(savePhoto_(props, d));\n  } catch (err) {\n    return out_({ ok: false, err: 'server', detail: String(err).slice(0, 200) });\n  }\n}\n\n/* 動作確認用：ブラウザでURLを開くと ok と表示されます */\nfunction doGet() {\n  return out_({ ok: true, app: 'mogami-photo', v: 4 });\n}\n\n/* 最初に1回（更新したときも1回）手で実行：ドライブとスプレッドシートを使う許可を出します */\nfunction setup() {\n  const f = root_(PropertiesService.getScriptProperties());\n  Logger.log('保存先フォルダ: ' + f.getUrl());\n  Logger.log('営業記録: ' + listRecords_().recs.length + ' 件読めました');\n  const has = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'cleanup'; });\n  if (!has) ScriptApp.newTrigger('cleanup').timeBased().everyHours(1).create();\n  Logger.log('削除の自動処理: 1時間ごとに動きます');\n}\n\n/* 社長が削除した記録を消す（1時間ごとに自動で動く） */\nfunction cleanup() {\n  processDeletes_();\n}\n\n/* ---------- 写真を保存 ---------- */\nfunction savePhoto_(props, d) {\n  if (TYPES.indexOf(d.type) < 0) return { ok: false, err: 'type' };\n  const bytes = Utilities.base64Decode(String(d.data || ''));\n  if (!bytes.length || bytes.length > MAX_BYTES) return { ok: false, err: 'size' };\n  const shop = safe_(d.shop) || '00_店名なし';\n  const staff = safe_(d.name) || '担当不明';\n  const date = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyyMMdd');\n  const fileName = [date, shop, d.type, staff].join('_') + '_' + Utilities.getUuid().slice(0, 4) + '.jpg';\n  const lock = LockService.getScriptLock();\n  lock.waitLock(20000);\n  let folder;\n  try {\n    folder = child_(root_(props), shop);\n  } finally {\n    lock.releaseLock();\n  }\n  const file = folder.createFile(Utilities.newBlob(bytes, 'image/jpeg', fileName));\n  return { ok: true, id: file.getId() };\n}\n\n/* ---------- 写真を渡す（MOGAMI_営業写真 の中の写真だけ） ---------- */\nfunction readPhoto_(props, id) {\n  if (!id || !/^[A-Za-z0-9_-]{10,}$/.test(String(id))) return { ok: false, err: 'id' };\n  let file;\n  try { file = DriveApp.getFileById(id); } catch (e) { return { ok: false, err: 'notfound' }; }\n  const rootId = root_(props).getId();\n  if (!insideRoot_(file, rootId)) return { ok: false, err: 'forbidden' };\n  const blob = file.getBlob();\n  if (blob.getBytes().length > MAX_BYTES) return { ok: false, err: 'size' };\n  return { ok: true, type: blob.getContentType() || 'image/jpeg', data: Utilities.base64Encode(blob.getBytes()) };\n}\n\nfunction insideRoot_(file, rootId) {\n  const parents = file.getParents();\n  while (parents.hasNext()) {\n    const p = parents.next();\n    if (p.getId() === rootId) return true;\n    const up = p.getParents();\n    while (up.hasNext()) if (up.next().getId() === rootId) return true;\n  }\n  return false;\n}\n\n/* ---------- 営業記録の一覧 ---------- */\nfunction listRecords_() {\n  try { processDeletes_(); } catch (e) {}\n  const ss = SpreadsheetApp.openById(REC_SHEET_ID);\n  const recs = [];\n  const seen = {};\n  ss.getSheets().forEach(function (sh) {\n    const vals = sh.getDataRange().getValues();\n    vals.forEach(function (row) {\n      row.forEach(function (cell) {\n        const t = String(cell || '');\n        if (t.indexOf('{\"v\":1') !== 0) return;\n        let o;\n        try { o = JSON.parse(t); } catch (e) { return; }\n        if (!o || o.v !== 1 || !o.id || seen[o.id]) return;\n        seen[o.id] = true;\n        HIDE_KEYS.forEach(function (k) { delete o[k]; });\n        recs.push(o);\n      });\n    });\n  });\n  recs.sort(function (a, b) { return String(b.at || '').localeCompare(String(a.at || '')); });\n  return { ok: true, recs: recs.slice(0, LIST_MAX) };\n}\n\n/* ---------- 削除：社長のドライブにある「MOGAMI削除_記録ID」の目印を見て、行と写真を消す ---------- */\nfunction processDeletes_() {\n  const lock = LockService.getScriptLock();\n  if (!lock.tryLock(20000)) return;\n  try {\n    const it = DriveApp.searchFiles(\"title contains 'MOGAMI削除_' and 'me' in owners and trashed = false\");\n    const ids = {};\n    const markers = [];\n    while (it.hasNext()) {\n      const f = it.next();\n      const id = f.getName().replace(/^MOGAMI削除_/, '').trim();\n      if (/^[A-Za-z0-9]{6,40}$/.test(id)) { ids[id] = true; markers.push(f); }\n    }\n    if (!markers.length) return;\n    const rootId = root_(PropertiesService.getScriptProperties()).getId();\n    const ss = SpreadsheetApp.openById(REC_SHEET_ID);\n    ss.getSheets().forEach(function (sh) {\n      const vals = sh.getDataRange().getValues();\n      for (let r = vals.length - 1; r >= 0; r--) {\n        for (let c = 0; c < vals[r].length; c++) {\n          const t = String(vals[r][c] || '');\n          if (t.indexOf('{\"v\":1') !== 0) continue;\n          let o;\n          try { o = JSON.parse(t); } catch (e) { continue; }\n          if (!o || !(ids[o.id] || (o.kind === 'cancel' && ids[o.ref]))) continue;\n          (o.photos || []).forEach(function (p) {\n            if (!p || !p.id) return;\n            try { const pf = DriveApp.getFileById(p.id); if (insideRoot_(pf, rootId)) pf.setTrashed(true); } catch (e) {}\n          });\n          sh.deleteRow(r + 1);\n          break;\n        }\n      }\n    });\n    markers.forEach(function (f) { f.setTrashed(true); });\n  } finally {\n    lock.releaseLock();\n  }\n}\n\n/* ---------- 共通 ---------- */\nfunction root_(props) {\n  const id = props.getProperty('ROOT_ID');\n  if (id) {\n    try { return DriveApp.getFolderById(id); } catch (e) {}\n  }\n  const it = DriveApp.getRootFolder().getFoldersByName(ROOT_NAME);\n  const f = it.hasNext() ? it.next() : DriveApp.getRootFolder().createFolder(ROOT_NAME);\n  props.setProperty('ROOT_ID', f.getId());\n  return f;\n}\n\nfunction child_(parent, name) {\n  const it = parent.getFoldersByName(name);\n  return it.hasNext() ? it.next() : parent.createFolder(name);\n}\n\n/* 社員コードの版を調べる。いま使える版（これまでに届いた一番新しい版）より古いコードは断る。\n   新しい版のコードが初めて届いたら、そこから先は古い版を断る */\nfunction codeVersion_(props, code) {\n  const c = norm_(code);\n  if (!c) return 0;\n  let b = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, 'mogami-photo:' + c, Utilities.Charset.UTF_8);\n  for (let i = 1; i < 100; i++) b = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, b);\n  const h = b.slice(0, 16).map(function (x) { return ('0' + (x & 255).toString(16)).slice(-2); }).join('');\n  const i = CODE_HASHES.indexOf(h);\n  if (i < 0) return 0;\n  const v = START_V + i;\n  const cur = Number(props.getProperty('STAFF_V') || START_V);\n  if (v < cur) return 0;\n  if (v > cur) {\n    const lock = LockService.getScriptLock();\n    lock.waitLock(20000);\n    try { if (v > Number(props.getProperty('STAFF_V') || START_V)) props.setProperty('STAFF_V', String(v)); }\n    finally { lock.releaseLock(); }\n  }\n  return v;\n}\n\nfunction norm_(s) {\n  return String(s || '').normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');\n}\n\nfunction safe_(s) {\n  return String(s || '').normalize('NFKC').replace(/[\\\\/:*?\"<>|#%\\r\\n\\t]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, 40);\n}\n\nfunction out_(o) {\n  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);\n}";
+async function photoCodeHash(code){
+  let b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("mogami-photo:"+normCode(code)));
+  for (let i = 1; i < 100; i++) b = await crypto.subtle.digest("SHA-256", b);
+  return [...new Uint8Array(b).slice(0,16)].map(x=>x.toString(16).padStart(2,"0")).join("");
+}
+async function buildPhotoScript(){
+  const master = await ownerMaster(), v0 = STAFF_KEY.v;
+  if (!(await staffCodeOk(await staffCodeFor(master, v0)))) throw new Error("社員コードが合いません（親鍵が変わった可能性があります）");
+  const hs = [];
+  for (let v = v0; v < v0 + PHOTO_GAS_SPAN; v++) hs.push(JSON.stringify(await photoCodeHash(await staffCodeFor(master, v))));
+  return PHOTO_GAS_TEMPLATE.replace("/*@@START_V@@*/1", String(v0)).replace("/*@@HASHES@@*/", "\n  "+hs.join(",\n  ")+"\n");
+}
+/* 受付係の版（第4版以上なら貼り替え不要）。Googleドライブの接続で、受付係のプログラムを読んで調べる。読めない時は null */
+const PHOTO_GAS_ID = "1EQERIqHUjHP94_tRjxqG3YVqx7IGAGT-cBo7LAHMs85X7_b_3Zev8B2O";
+async function photoGasVersion(){
+  try {
+    const mcp = await claude.use("mcp"); if (!mcp) return null;
+    const r = await mcp.callTool(REC_DRIVE, "download_file_content", {fileId:PHOTO_GAS_ID, exportMimeType:"application/vnd.google-apps.script+json"});
+    const c = r?.payload?.content ?? r?.structuredContent?.content; if (!c) return null;
+    const bin = atob(String(c).replace(/\s/g,"")), u8 = Uint8Array.from(bin, ch=>ch.charCodeAt(0));
+    const j = JSON.parse(new TextDecoder().decode(u8));
+    const src = (j.files||[]).filter(f=>f.type==="server_js").map(f=>f.source).join("\n");
+    const m = src.match(/app: 'mogami-photo', v: (\d+)/);
+    return m ? Number(m[1]) : 0;
+  } catch(e){ return null; }
+}
+function photoGasState(){
+  const G = S.photoGas || (S.photoGas = {v:undefined, busy:false, err:"", code:""});
+  if (G.v === undefined && REC_PHOTO_URL){ G.v = "loading"; photoGasVersion().then(v=>{ G.v = v; scheduleRender(); }); }
+  return G;
+}
+/* 社長だけ：受付係のプログラム（第4版）を作ってコピーする画面。パソコンで1回だけ貼り付ける */
+function photoScriptPanel(){
+  if (!S.isOwner || S.guest || STANDALONE || !REC_PHOTO_URL) return null;
+  const G = photoGasState();
+  const make = async () => {
+    G.busy = true; G.err = ""; render();
+    try { G.code = await buildPhotoScript(); } catch(e){ G.err = "プログラムを作れませんでした（"+(e.message||"エラー")+"）"; }
+    G.busy = false; render();
+  };
+  const done = typeof G.v === "number" && G.v >= 4;
+  const steps = [
+    "パソコンで、このclaude.ai版を開く（iPhoneでは貼り付けができないため）。",
+    "下の「プログラムを作る」→「プログラムをコピー」を押す。",
+    "「受付係を開く」を押し、左の「コード.gs」の中身をすべて消して、コピーしたものを貼り付け、保存（💾）する。",
+    "右上の「デプロイ」→「デプロイを管理」→ 鉛筆マーク →「バージョン」で「新バージョン」を選んで「デプロイ」。（URLは変わりません）",
+    "このページを開き直して、上に「第4版」と出れば完了。（保存だけで「デプロイ」を忘れると、古い受付係のまま動きます）"];
+  return h("section",{class:"panel stack"}, h("h2",{style:"font-size:18px"},"写真の受付係（社長のみ）"),
+    h("p",{class:"small",style:"margin:0"}, G.v === "loading" ? "受付係の版を確認しています…"
+      : typeof G.v === "number" ? "いまの受付係：第"+G.v+"版"+(done ? "（社員コードを変えても貼り替えは不要です）" : "（第4版にすると、社員がやめた時の貼り替えがいらなくなります）")
+      : "受付係の版を確認できませんでした（Googleドライブの接続を確認してください）。"),
+    done ? h("p",{class:"small muted",style:"margin:0"},"社員コードを"+PHOTO_GAS_SPAN+"回新しくすると作り直しが必要になります（その時はこの画面でお知らせします）。") : stepList(steps),
+    G.code ? h("div",{class:"row"}, copyButton(G.code, "プログラムをコピー"), h("a",{class:"btn", href:PHOTO_SCRIPT_SETTINGS, target:"_blank", rel:"noopener"},"受付係を開く"))
+      : done ? null : h("div",null, h("button",{class:"btn", disabled:G.busy, onclick:make}, G.busy ? "作っています…（10秒ほど）" : "プログラムを作る")),
+    G.err ? h("div",{class:"banner warn"}, h("div",null, G.err)) : null);
+}
 /* 社員がやめた時（社長だけ）：手順の説明と「社員コードを新しくする」ボタン */
-const PHOTO_SCRIPT_SETTINGS = "https://script.google.com/home/projects/1EQERIqHUjHP94_tRjxqG3YVqx7IGAGT-cBo7LAHMs85X7_b_3Zev8B2O/settings";
 function staffLeavePanel(){
   if (!S.isOwner || S.guest || STANDALONE) return null;
   const L = S.leave || (S.leave = {busy:false, err:"", code:"", ask:false});
+  const G = photoGasState(), auto = typeof G.v === "number" && G.v >= 4;
   const go2 = async () => {
     L.busy = true; L.err = ""; L.ask = false; render();
     try {
@@ -2639,17 +2702,17 @@ function staffLeavePanel(){
   };
   const steps = [
     "下の「社員コードを新しくする」を押す（社員用アプリには数分で届きます）。",
-    "新しいコードを、残る社員にだけLINEで送る。全員、営業記録を開くと登録し直しの画面が出るので、新しいコードを入れてもらう（これまでの記録は消えません）。",
-    "写真の受付係のコードも貼り替える：「受付係の設定を開く」→ 下の「スクリプト プロパティ」→ STAFF_CODE の値を新しいコードに変えて保存。※これを忘れると、全員の写真の送信と「みんなの記録」が止まります。"];
+    "新しいコードを、残る社員にだけLINEで送る。全員、営業記録を開くと登録し直しの画面が出るので、新しいコードを入れてもらう（これまでの記録は消えません）。"];
+  if (!auto) steps.push("写真の受付係のコードも貼り替える：「受付係の設定を開く」→ 下の「スクリプト プロパティ」→ STAFF_CODE の値を新しいコードに変えて保存。※これを忘れると、全員の写真の送信と「みんなの記録」が止まります。（受付係を第4版にすると、この手順はいらなくなります）");
   return h("section",{class:"panel stack"}, h("h2",{style:"font-size:18px"},"社員がやめた時（社長のみ）"),
     h("p",{class:"small",style:"margin:0"},"社員コードは全員共通です。やめた人のスマホから見積書・営業記録・みんなの記録（全員の記録と写真）を使えなくするには、コードを新しくして、残る社員にだけ送ります。合言葉は毎月変わりますが、お取引先さまにも送っているので、それだけでは止まりません。"),
     stepList(steps),
     h("div",{class:"banner warn"}, h("div",null, h("b",null,"「実績」の「承認済みの社員」から、やめた人を「外す」は押さないでください。"), "押すと、その人の過去の記録が実績から消えます。そのままにしておけば過去の実績は残り、コードを変えた後は新しい記録は届きません。")),
     L.code ? h("div",{class:"stack",style:"gap:8px"},
-        h("div",{class:"banner info"}, h("div",null,"新しい社員コードに変えました。手順2と3を続けてください。")),
+        h("div",{class:"banner info"}, h("div",null, auto ? "新しい社員コードに変えました。残る社員に送れば完了です（写真の受付係は、新しいコードが最初に届いた時点で古いコードを断るようになります）。" : "新しい社員コードに変えました。手順2と3を続けてください。")),
         h("div",{class:"formula",style:"font-size:20px;letter-spacing:.12em;font-weight:700"}, L.code),
         h("div",{class:"row"}, lineButton(staffCodeText(L.code), "2. 残る社員にLINEで送る"), copyButton(staffCodeText(L.code), "文章をコピー")),
-        h("div",{class:"row"}, h("a",{class:"btn", href:PHOTO_SCRIPT_SETTINGS, target:"_blank", rel:"noopener"},"3. 受付係の設定を開く"), copyButton(L.code, "コードだけコピー")))
+        auto ? null : h("div",{class:"row"}, h("a",{class:"btn", href:PHOTO_SCRIPT_SETTINGS.replace(/\/edit$/,"/settings"), target:"_blank", rel:"noopener"},"3. 受付係の設定を開く"), copyButton(L.code, "コードだけコピー")))
       : L.ask ? h("div",{class:"confirm"}, "社員コードを変えると、残る社員全員が登録し直しになります。変えますか？",
           h("button",{class:"btn sm danger", onclick:go2},"変える"), h("button",{class:"btn sm", onclick:()=>{ L.ask = false; render(); }},"やめる"))
       : h("div",null, h("button",{class:"btn danger", disabled:L.busy, onclick:()=>{ L.ask = true; render(); }}, L.busy ? "変えています…" : "1. 社員コードを新しくする")),

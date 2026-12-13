@@ -80,6 +80,13 @@ for pat, msg in RULES:
     if re.search(pat, src): bad(msg)
 if not any(re.search(p, src) for p, _ in RULES) and all(re.search(p, src) for p, _ in MUST): ok("再発チェック")
 
+# 3b. 写真の受付係のひな形（photo/Code.gs）と、アプリに入れたひな形が同じか
+_gm = re.search(r'const PHOTO_GAS_TEMPLATE = ("(?:[^"\\]|\\.)*");', src)
+_gf = os.path.join(ROOT, "photo", "Code.gs")
+if not _gm: bad("写真の受付係のひな形（PHOTO_GAS_TEMPLATE）がアプリにない")
+elif os.path.exists(_gf) and json.loads(_gm.group(1)) != open(_gf, encoding="utf8").read(): bad("photo/Code.gs とアプリの受付係のひな形が違う（どちらかだけ直した）")
+else: ok("受付係のひな形")
+
 # 4. ブラウザで実際に動かす
 PASS = os.environ.get("MOGAMI_PASS", "")
 # 親鍵（MOGAMI_MASTER）があれば、ページに書かれた月の合言葉を sync.js と同じ方法で計算する（合言葉を直接渡さなくてよい）

@@ -47,6 +47,19 @@ if pub.get("enc"):
     bad("埋め込みデータが暗号化されています（claude.ai版は暗号化しない）"); finish()
 
 UID = "u_testowner000000000000"
+import hmac, hashlib, base64
+T_MASTER = "test-master-0123456789abcdefgh"
+def t_staff_code(master, v):
+    hh = hmac.new(master.encode(), ("mogami-staff:v%d" % v).encode(), hashlib.sha256).digest()
+    c = "".join("abcdefghjkmnpqrstuvwxyz23456789"[hh[i] % 31] for i in range(8)); return c[:4] + "-" + c[4:]
+def t_norm(c): return re.sub(r"[^a-z0-9]", "", c.lower())
+def t_photo_hash(code):
+    b = hashlib.sha256(("mogami-photo:" + t_norm(code)).encode()).digest()
+    for _ in range(99): b = hashlib.sha256(b).digest()
+    return b[:16].hex()
+_salt = b"0123456789abcdef"
+T_KEY = {"v": 2, "iter": 100000, "salt": base64.b64encode(_salt).decode(),
+         "hash": base64.b64encode(hashlib.pbkdf2_hmac("sha256", t_norm(t_staff_code(T_MASTER, 2)).encode(), _salt, 100000, 32)).decode()}
 TODAY_SQL = "new Date().toISOString().slice(0,10)"
 # テスト用の記録：種類ごとに1件。見積は「同じ番号の送り直し（古い・新しい）」と別の見積を入れる → 見積は2件と数えるのが正しい
 SEED_JS = r"""
@@ -76,6 +89,9 @@ SEED_JS = r"""
   put("records/s-new2c", {v:1, id:"s-new2c", at:iso(23), date:today, name:"テスト新人B", src:"standalone", pin:"2222", kind:"cancel", ref:"s-new2", shop:"テスト店"});
   put("records/s-new3", {v:1, id:"s-new3", at:iso(22), date:today, name:"テスト新人C", src:"standalone", pin:"3333", kind:"join"});   // 社員登録の合図だけ
   put("customers/t-cust", {name:"テスト鰻店", memo:"テスト用のカルテ"});
+  // 写真の受付係のプログラム作り用：テスト用の親鍵と、それに合う社員コード第2版
+  put("data/users/"+UID+"/sync_secret", {master:%(tmaster)s});
+  put("settings/staff_key", %(tkey)s);
 
   const listeners = new Set();
   let pending = false;
@@ -107,7 +123,7 @@ SEED_JS = r"""
   window.claude = {use: async name => (name in caps ? caps[name] : null)};
   window.__testStore = store;
 })();
-""" % {"uid": json.dumps(UID), "pub": json.dumps(pub, ensure_ascii=False)}
+""" % {"uid": json.dumps(UID), "pub": json.dumps(pub, ensure_ascii=False), "tmaster": json.dumps(T_MASTER), "tkey": json.dumps(T_KEY)}
 
 try:
     from playwright.sync_api import sync_playwright
@@ -247,6 +263,24 @@ with sync_playwright() as p:
             else: ok("商品マスタ：商品を開いた")
         else:
             bad("商品マスタ：「編集」ボタンが見つからない")
+
+    # 共有：写真の受付係のプログラムを作る（社員コード第2版から100版分の答え合わせ値が入るか）
+    n = len(errors)
+    pg.click('nav.tabs a[href="#share"]'); pg.wait_for_timeout(800)
+    mk = pg.locator("main button", has_text="プログラムを作る")
+    if not mk.count(): bad("共有：「写真の受付係」の「プログラムを作る」が出ていない")
+    else:
+        mk.first.click()
+        try: pg.wait_for_selector('main button:has-text("プログラムをコピー")', timeout=60000)
+        except Exception: bad("共有：受付係のプログラムができない " + (new_err(n) or pg.inner_text("main")[-200:]))
+        else:
+            code = pg.evaluate("S.photoGas.code")
+            hs = re.findall(r'"([0-9a-f]{32})"', code)
+            if "const START_V = 2;" not in code or len(hs) != 100: bad("共有：受付係のプログラムの中身が違う（版・値の数）")
+            elif hs[0] != t_photo_hash(t_staff_code(T_MASTER, 2)) or hs[5] != t_photo_hash(t_staff_code(T_MASTER, 7)): bad("共有：受付係の答え合わせ値が社員コードと合わない")
+            elif "STAFF_CODE'" in code or "@@" in code: bad("共有：受付係のプログラムに古い設定・置き換え忘れが残っている")
+            else: ok("共有：写真の受付係のプログラムを作れた（第2版から100版分）")
+        if new_err(n): bad("共有：受付係のプログラム作りでエラー " + new_err(n))
 
     if errors and not problems:
         bad("画面のどこかでエラー: " + errors[0][:140])
