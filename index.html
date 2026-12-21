@@ -3174,7 +3174,7 @@ function mvInbox(R, me){
     h("div",{class:"panel stack"},
       h("textarea",{class:"i", rows:3, placeholder:"社長から届いたLINEのメッセージを、そのまま貼り付け", value:I.paste, oninput:e=>{ I.paste = e.target.value; }}),
       h("div",null, h("button",{class:"btn sm", onclick:()=>{ const t = mvTok(I.paste); if (!t) return toast("引き継ぎのリンクが見つかりません。メッセージを全部貼り付けてください"); lsSet(MV_KEY, t); I.paste = ""; render(); }},"読み込む"))));
-  if (!tok) return pasteBox();
+  if (!tok) return null;   /* 社長の「社員の営業記録に移す」はなくした（2026-12）。前に届いたリンクを開いた時だけ出す */
   const drop = () => { try { localStorage.removeItem(MV_KEY); } catch(e){} S.mvIn = null; render(); };
   if (I.tok!==tok){ Object.assign(I, {tok, P:null, err:"", tried:false}); }
   if (!I.P && !I.err && me.code && !I.tried){
@@ -4014,7 +4014,6 @@ function resultsView(){
         : h("tr",null, h("td",{colspan:9, class:"muted"}, X.loading ? "読み込み中…" : "この期間の記録はまだありません。")))),
     h("p",{class:"small muted",style:"margin:0"},"訪問→成約は、その期間の成約件数÷訪問件数です。サイズ不明の成約は、その商品で一番安いサイズの原価で計算（粗利は多めに出ます）。"),
     X.loaded ? resList() : null,
-    X.loaded ? mvOwnerPanel() : null,
     h("section",{class:"sec"}, h("h2",null,"承認待ち・暗証番号の不一致", h("span",{class:"c"}, pends.length+"件")),
       h("p",{class:"small muted",style:"margin:0"},"独立版の記録は、名前と暗証番号を承認するまで集計に入りません。知らない名前やテストの記録は承認せず「記録ごと消す」を押してください（社員の「みんなの記録」からも消えます）。"),
       h("div",{class:"log"}, pends.length ? pends.map(x=>h("div",{class:"e"},
