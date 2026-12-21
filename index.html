@@ -2304,6 +2304,8 @@ function guestify(){
   S.pricing = {targetMargin:20, maxKg:PUB.pricing?.maxKg ?? 20, tiers:(PUB.pricing?.tiers||DEFAULT_PRICING.tiers).map(t=>({from:t.from, to:t.to, low:0, high:0}))};
   S.weights = PUB.weights || null;
   applyStaffKey(PUB.staffKey);
+  S.staffLeft = Array.isArray(PUB.staffLeft) ? PUB.staffLeft.map(String) : [];
+  leftCheck();
   if (!["diagnose","simulator","record","quote","share"].includes(S.route)) S.route = "diagnose";
   return true;
 }
@@ -2323,7 +2325,8 @@ function buildSnapshot(){
   });
   const P = getPricing();
   return {v:1, products, pricing:{maxKg:P.maxKg, tiers:P.tiers.map(t=>({from:t.from, to:t.to??null}))}, weights:getWeights(), extras:{items:getExtras().map(x=>({id:x.id, name:x.name, unit:x.unit, price:x.price, tax:x.tax, cat:extraCat(x), ...(x.code ? {code:String(x.code)} : {})})), ship:getShip()},
-    ...(S.staffKey && Number(S.staffKey.v) > 1 && S.staffKey.salt && S.staffKey.hash ? {staffKey:{v:Number(S.staffKey.v), iter:Number(S.staffKey.iter), salt:S.staffKey.salt, hash:S.staffKey.hash}} : {})};
+    ...(S.staffKey && Number(S.staffKey.v) > 1 && S.staffKey.salt && S.staffKey.hash ? {staffKey:{v:Number(S.staffKey.v), iter:Number(S.staffKey.iter), salt:S.staffKey.salt, hash:S.staffKey.hash}} : {}),
+    ...(S.staffLeft && Array.isArray(S.staffLeft.h) && S.staffLeft.h.length ? {staffLeft:S.staffLeft.h.map(String)} : {})};
 }
 const snapKey = o => o ? JSON.stringify({...o, builtAt:undefined}) : "";
 function snapStale(){ return S.isOwner && !S.guest && S.products.length && snapKey(buildSnapshot()) !== snapKey(PUB); }
@@ -2538,6 +2541,26 @@ function lsGet(k, d){ try { const v = localStorage.getItem(k); return v ? JSON.p
 function lsSet(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch(e){ return false; } }
 const recDb = () => !!(S.db && S.uid && !S.guest && role());
 /* 記録する人：ログイン中はその社員、独立版は端末に登録した名前 */
+/* ============ 退職した社員 ============ */
+/* 社長が「実績」の「承認済みの社員」で「退職」を押すと、その名前のハッシュ（名前そのものではない）が settings/staff_left に入り、
+   独立版には自動更新（埋め込みデータ）で届く。その名前で登録した端末は登録を消し、同じ名前ではもう登録できない。
+   社員コードは変えないので、残る社員の登録し直しはいらない。過去の記録は実績に残る（退職日より後の記録は数えない） */
+async function leftHashOf(name){
+  const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("mogami-left:"+nameKey(name)));
+  return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");
+}
+async function isLeftName(name){
+  const L = STANDALONE ? (S.staffLeft||[]) : (S.staffLeft?.h||[]);
+  if (!name || !L.length) return false;
+  try { return L.includes(await leftHashOf(name)); } catch(e){ return false; }
+}
+async function leftCheck(){
+  if (!STANDALONE) return;
+  const m = lsGet(REC_ME_KEY, null);
+  if (!m || !m.name || !(await isLeftName(m.name))) return;
+  try { localStorage.removeItem(REC_ME_KEY); } catch(e){}
+  S.leftOut = m.name; S.recAll = null; scheduleRender();
+}
 function recMe(){
   if (recDb()) return {name: S.myStaff?.name || (S.isOwner ? "社長" : "社員"), uid: S.uid};
   const m = lsGet(REC_ME_KEY, null);
@@ -2705,6 +2728,7 @@ function staffLeavePanel(){
     "新しいコードを、残る社員にだけLINEで送る。全員、営業記録を開くと登録し直しの画面が出るので、新しいコードを入れてもらう（これまでの記録は消えません）。"];
   if (!auto) steps.push("写真の受付係のコードも貼り替える：「受付係の設定を開く」→ 下の「スクリプト プロパティ」→ STAFF_CODE の値を新しいコードに変えて保存。※これを忘れると、全員の写真の送信と「みんなの記録」が止まります。（受付係を第4版にすると、この手順はいらなくなります）");
   return h("section",{class:"panel stack"}, h("h2",{style:"font-size:18px"},"社員がやめた時（社長のみ）"),
+    h("div",{class:"banner info"}, h("div",null, "ふだんは「実績」→「承認済みの社員」の「退職」ボタンだけで済みます（社員コードは変わらず、残る社員の登録し直しもいりません）。下の手順は、やめた人が別の名前で登録し直すのも防ぎたい時だけ使います。")),
     h("p",{class:"small",style:"margin:0"},"社員コードは全員共通です。やめた人のスマホから見積書・営業記録・みんなの記録（全員の記録と写真）を使えなくするには、コードを新しくして、残る社員にだけ送ります。合言葉は毎月変わりますが、お取引先さまにも送っているので、それだけでは止まりません。"),
     stepList(steps),
     h("div",{class:"banner warn"}, h("div",null, h("b",null,"「実績」の「承認済みの社員」から、やめた人を「外す」は押さないでください。"), "押すと、その人の過去の記録が実績から消えます。そのままにしておけば過去の実績は残り、コードを変えた後は新しい記録は届きません。")),
@@ -2808,6 +2832,7 @@ function recRegisterView(forQuote){
   if (again && !g.name) g.name = old.name;
   return h("div",{class:"stack",style:"max-width:520px"},
     h("div",{class:"pagehead"}, h("h1",null, forQuote ? "見積書を出すには社員登録" : "営業記録の登録"), h("p",null, forQuote ? "見積書は、もがみの社員の方が使います。見積書に担当者として名前が入るので、最初に一度だけ登録してください。" : "もがみの社員の方だけが使います。最初に一度だけ登録してください。")),
+    S.leftOut ? h("div",{class:"banner warn"}, h("div",null, S.leftOut+" さんの営業記録・見積書は、社長が利用を終了しました。")) : null,
     again ? h("div",{class:"banner warn"}, h("div",null, old.name+" さん："+(old.sk ? "社員コードが新しくなりました。社長から届いた新しい社員コードを入れて" : "見積書・営業記録に社員コードが必要になりました。社長から届いた社員コードを入れて")+"、もう一度登録してください（これまでの記録は消えていません）。")) : null,
     h("form",{class:"panel stack", onsubmit:e=>{ e.preventDefault();
       const name = g.name.trim().replace(/\s+/g," "), pin = String(g.pin).trim();
@@ -2815,7 +2840,8 @@ function recRegisterView(forQuote){
       if (!/^\d{4}$/.test(pin)) return toast("暗証番号は数字4けたで入れてください");
       if (!normCode(g.code)) return toast("社員コードを入れてください");
       if (R.busy) return; R.busy = true;
-      staffCodeOk(g.code).then(okc => { R.busy = false;
+      Promise.all([staffCodeOk(g.code), isLeftName(name)]).then(([okc, gone]) => { R.busy = false;
+        if (gone) return toast("この名前では登録できません。社長に確認してください");
         if (!okc) return toast("社員コードが違います。社長から届いたLINEを確認してください");
         if (!lsSet(REC_ME_KEY, {name, pin, sk:STAFF_KEY.v, code:normCode(g.code)})) return toast("この端末に保存できませんでした（プライベートブラウズを解除してください）");
         R.reg = {name:"", pin:"", code:""}; toast(name+" さんで登録しました。社長に承認のお願いを送りました"); render();
@@ -3585,7 +3611,7 @@ const staffPinOk = (e, pin) => staffPins(e).includes(String(pin));
 const staffApprove = (prev, pin) => prev && String(prev.pin)!==String(pin) ? {pin:String(pin), old:[...new Set(staffPins(prev))].filter(x=>x!==String(pin)), at:nowIso()} : {pin:String(pin), ...(prev && prev.old ? {old:prev.old} : {}), at:nowIso()};
 function resValid(withExcluded){
   const X = resState(), list = resStaff(), ex = X.exclDoc?.ids || {};
-  const ok = r => r.uid ? true : staffPinOk(list[r.name], r.pin);
+  const ok = r => r.uid ? true : staffPinOk(list[r.name], r.pin) && !(list[r.name].left && String(r.date||r.at||"").slice(0,10) > list[r.name].left);
   const all = X.recs.filter(r=>ok(r) && r.kind!=="join");   // 社員登録の合図は件数・一覧に入れない
   const cancel = new Set(all.filter(r=>r.kind==="cancel").map(r=>r.name+"|"+r.ref));
   const live0 = recLatest(all.filter(r=>r.kind!=="cancel" && !cancel.has(r.name+"|"+recRoot(r)) && (withExcluded || !(ex[r.id] || ex[recRoot(r)]))));
@@ -3921,6 +3947,29 @@ async function resDismiss(k, on){
   if (on) keys[k] = nowIso(); else delete keys[k];
   if (await write(()=>S.db.collection("data/users/"+S.uid).doc("rec_dismiss").set({keys}), on ? "承認待ちから消しました" : "承認待ちに戻しました")){ X.dismissDoc = {keys}; render(); }
 }
+async function resSetLeft(n, on){
+  const X = resState(); if (X.leftBusy) return;
+  X.leftBusy = n; X.leftMsg = null; render();
+  try {
+    const raw = {...(X.staffDoc?.list||{})}, k = nameKey(n), day = today();
+    let hit = false;
+    for (const m of Object.keys(raw)) if (nameKey(m)===k){ hit = true; const e = {...raw[m]}; if (on) e.left = day; else delete e.left; raw[m] = e; }
+    if (!hit) throw new Error("社員が見つかりません");
+    await S.db.collection("data/users/"+S.uid).doc("rec_staff").set({list:raw});
+    X.staffDoc = {list:raw};
+    const names = [...new Set(Object.keys(raw).filter(m=>raw[m].left).map(nameKey))];
+    const hs = []; for (const m of names) hs.push(await leftHashOf(m));
+    const doc = {h:hs.sort(), at:nowIso()};
+    await S.db.doc("settings/staff_left").set(doc); S.staffLeft = doc;
+    await resFixGp();
+    const r = await fireSync();
+    if (r.ok){ ssSet("mp-sync", {at:Date.now()}); pollSync(); }
+    X.leftMsg = on
+      ? {ok:r.ok, t: n+" さんを退職にしました。過去の記録は実績に残ります。"+(r.ok ? "社員用アプリには数分で届き、届いた後は "+n+" さんのスマホで営業記録・見積書・みんなの記録が使えなくなります。" : "社員用アプリへの反映を始められませんでした（"+r.msg+"）。次の自動更新（"+SYNC_TIMES+"）で届きます。")}
+      : {ok:r.ok, t: n+" さんを在籍に戻しました。"+(r.ok ? "" : "社員用アプリには次の自動更新（"+SYNC_TIMES+"）で届きます。")};
+  } catch(e){ X.leftMsg = {ok:false, t:"退職の処理ができませんでした（"+(e.message||"エラー")+"）。もう一度押してください。"}; }
+  X.leftBusy = null; render();
+}
 async function resSaveStaff(list){
   const X = resState();
   if (await write(()=>S.db.collection("data/users/"+S.uid).doc("rec_staff").set({list}), "保存しました")){ X.staffDoc = {list}; await resFixGp(); render(); }
@@ -3977,9 +4026,14 @@ function resultsView(){
         h("div",{class:"log"}, hiddens.map(x=>h("div",{class:"e"}, h("div",{class:"row"}, h("span",{style:"flex:1"}, h("b",null,x.name), "　記録 "+x.n+" 件"+(x.n ? "" : x.c ? "（送った記録はすべて取り消し済み）" : "（社員登録だけで、記録はまだありません）")),
           h("button",{class:"btn sm", onclick:()=>resDismiss(x.k, false)},"承認待ちに戻す"), deleteControl("hd:"+x.k, "記録ごと消す", ()=>resDeleteMany(X.recs.filter(r=>!r.uid && r.kind!=="cancel" && r.name+"|"+r.pin===x.k)))))))) : null),
     h("section",{class:"sec"}, h("h2",null,"承認済みの社員", h("span",{class:"c"}, Object.keys(list).length+"人")),
-      h("div",{class:"log"}, Object.keys(list).length ? Object.keys(list).sort((a,b)=>a.localeCompare(b,"ja")).map(n=>h("div",{class:"e"},
-        h("div",{class:"row"}, h("b",{style:"flex:1"},n), h("span",{class:"small muted"},"暗証番号 ••••"),
-          deleteControl("rs:"+n, "外す", async ()=>{ const pins = staffPins(list[n]); const l = {...list}; delete l[n]; await resSaveStaff(l); for (const pin of pins) await resDismiss(n+"|"+pin, true); })))) : h("div",{class:"empty"},"まだいません。社員が独立版で記録すると、上の「承認待ち」に出ます。"))));
+      Object.keys(list).length ? h("p",{class:"small muted",style:"margin:0 0 8px"},"社員がやめた時は「退職」を押してください。過去の記録は実績に残り、その人のスマホでは営業記録・見積書・みんなの記録が使えなくなります（社員用アプリへの反映は数分〜次の自動更新）。") : null,
+      X.leftMsg ? h("div",{class:"banner "+(X.leftMsg.ok ? "info" : "warn")}, h("div",null, X.leftMsg.t)) : null,
+      h("div",{class:"log"}, Object.keys(list).length ? Object.keys(list).sort((a,b)=>(list[a].left?1:0)-(list[b].left?1:0) || a.localeCompare(b,"ja")).map(n=>h("div",{class:"e"},
+        h("div",{class:"row"}, h("b",{style:"flex:1"},n), list[n].left ? h("span",{class:"pill bad"},"退職 "+fmtDate(list[n].left)) : h("span",{class:"small muted"},"暗証番号 ••••"),
+          list[n].left ? h("button",{class:"btn sm", disabled:!!X.leftBusy, onclick:()=>resSetLeft(n, false)},"在籍に戻す")
+            : S.confirm==="rl:"+n ? h("div",{class:"confirm"}, n+" さんを退職にしますか？（過去の記録は残ります）", h("button",{class:"btn sm danger", onclick:()=>{ S.confirm=null; resSetLeft(n, true); }},"退職にする"), h("button",{class:"btn sm", onclick:()=>{ S.confirm=null; render(); }},"やめる"))
+            : h("button",{class:"btn sm danger", disabled:!!X.leftBusy, onclick:()=>{ S.confirm="rl:"+n; render(); }}, X.leftBusy===n ? "処理しています…" : "退職"),
+          list[n].left ? null : deleteControl("rs:"+n, "外す", async ()=>{ const pins = staffPins(list[n]); const l = {...list}; delete l[n]; await resSaveStaff(l); for (const pin of pins) await resDismiss(n+"|"+pin, true); })))) : h("div",{class:"empty"},"まだいません。社員が独立版で記録すると、上の「承認待ち」に出ます。"))));
 }
 
 
@@ -4622,6 +4676,7 @@ async function unlockPub(){
     subs.push(db.doc("settings/pricing").onSnapshot(d=>{ S.pricing = d.exists ? d.data() : null; if (!(document.activeElement && String(document.activeElement.id).startsWith("pr-"))) S.pDraft = null; if (!(document.activeElement && String(document.activeElement.id).startsWith("mg-"))) S.mgDraft = null; scheduleRender(); }, onErr));
     subs.push(db.doc("settings/extras").onSnapshot(d=>{ S.extras = d.exists ? d.data() : null; scheduleRender(); }, onErr));
     subs.push(db.doc("settings/staff_key").onSnapshot(d=>{ S.staffKey = d.exists ? d.data() : null; applyStaffKey(S.staffKey); scheduleRender(); }, onErr));
+    subs.push(db.doc("settings/staff_left").onSnapshot(d=>{ S.staffLeft = d.exists ? d.data() : null; scheduleRender(); }, onErr));
     subs.push(db.doc("settings/extras_cost").onSnapshot(d=>{ S.extrasCost = d.exists ? d.data() : null; scheduleRender(); }, onErr));
     subs.push(db.doc("settings/weights").onSnapshot(d=>{ S.weights = d.exists ? d.data() : null; if (!S.wDraft || !document.activeElement || !String(document.activeElement.id).startsWith("w-")) S.wDraft = null; scheduleRender(); }, onErr));
     if (S.isOwner) subs.push(db.collection("access_requests").onSnapshot(q=>{ S.requests = q.docs.map(d=>({id:d.id, ...d.data()})); scheduleRender(); }, onErr));
